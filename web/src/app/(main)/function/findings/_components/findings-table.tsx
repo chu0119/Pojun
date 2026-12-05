@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 
 import { CopyButton } from "@/components/copy-button";
+import { EvidenceView } from "@/components/evidence-view";
 import { Markdown } from "@/components/markdown";
 import { StatusBadge } from "@/components/status-badge";
 import {
@@ -274,7 +275,9 @@ export function FindingsTable({
                     <span className="text-muted-foreground">—</span>
                   )}
                 </TableCell>
-                <TableCell className="hidden text-muted-foreground text-xs tabular-nums md:table-cell">{fmtTime(f.ts)}</TableCell>
+                <TableCell className="hidden text-muted-foreground text-xs tabular-nums md:table-cell">
+                  {fmtTime(f.ts)}
+                </TableCell>
                 <TableCell className="hidden md:table-cell" onClick={(e) => e.stopPropagation()}>
                   <div className="flex items-center gap-1">
                     {retest ? (
@@ -335,7 +338,14 @@ export function FindingsTable({
                   {/* whitespace-normal 覆盖 TableCell 默认的 nowrap,否则展开区文字
                       被强制单行、直接溢出单元格。 */}
                   <TableCell colSpan={COLUMN_COUNT} className="whitespace-normal bg-muted/30">
-                    <div className="flex flex-col gap-2 px-2 py-1">
+                    <div className="flex min-w-0 flex-col gap-2 px-2 py-1">
+                      {/* 行头为了列宽会截断标题与摘要；展开后补全，保证信息完整。 */}
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <div className="break-words font-medium">{f.name || f.vulnclass || "未分类"}</div>
+                        {f.summary && (
+                          <p className="whitespace-pre-wrap break-words text-muted-foreground text-xs">{f.summary}</p>
+                        )}
+                      </div>
                       {/* 行内编辑:名称/类别/严重等级,可改并保存(仅独立 finding 行)。 */}
                       {f.finding_id && edit && (
                         <div className="flex flex-wrap items-end gap-3 rounded-md border bg-background px-3 py-2.5">
@@ -399,9 +409,9 @@ export function FindingsTable({
                           </span>
                         )}
                       </div>
-                      <pre className="overflow-x-auto whitespace-pre-wrap rounded-md bg-muted px-3 py-2 font-mono text-xs">
-                        {f.evidence}
-                      </pre>
+                      <div className="min-w-0">
+                        <EvidenceView text={f.evidence} />
+                      </div>
 
                       {/* 详细报告(Markdown):展开时按 finding_id 懒加载,免进详情页即可查看。 */}
                       {f.finding_id && (

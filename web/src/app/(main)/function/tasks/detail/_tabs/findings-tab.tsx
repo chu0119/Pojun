@@ -8,8 +8,8 @@ import { ArrowDownIcon, ArrowUpIcon, ArrowUpRightIcon, ChevronRightIcon } from "
 import { toast } from "sonner";
 
 import { EvidenceView } from "@/components/evidence-view";
-import { StatusBadge } from "@/components/status-badge";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
+import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@/components/ui/select";
@@ -69,10 +69,7 @@ function Row({
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <div className="flex min-w-0 items-center gap-2">
               {/* #139：截断的漏洞名悬浮显示完整标题与严重度 */}
-              <span
-                className="truncate font-medium"
-                title={`${findingLabel(f)} · ${f.severity}`}
-              >
+              <span className="truncate font-medium" title={`${findingLabel(f)} · ${f.severity}`}>
                 {findingLabel(f)}
               </span>
               {f.inherited && f.source_task_id && (
@@ -85,56 +82,62 @@ function Row({
           </div>
         </button>
         <div className="flex flex-wrap items-center gap-2 pl-7 sm:pl-0">
-        <Badge variant="outline">流量证据 {f.traffic_count ?? 0} 条</Badge>
-        {f.assets && f.assets.length > 0 && (
-          <div className="hidden shrink-0 flex-wrap justify-end gap-1 sm:flex">
-            {f.assets.slice(0, 2).map((a) => (
-              <code
-                key={a.id}
-                className="max-w-[10rem] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
-                title={`${a.type} · ${a.label}`}
-              >
-                {a.label}
-              </code>
-            ))}
-            {f.assets.length > 2 && <span className="text-muted-foreground text-xs">+{f.assets.length - 2}</span>}
-          </div>
-        )}
-        {f.finding_id && !f.inherited ? (
-          <Select value={f.status} onValueChange={(v) => onStatus(f, v as FindingStatus)}>
-            <SelectTrigger size="sm" className="h-7 w-28 shrink-0 border-none px-1 shadow-none focus-visible:ring-0">
-              <StatusBadge domain="finding" value={f.status} dot />
-            </SelectTrigger>
-            <SelectContent position="popper" align="end">
-              <SelectGroup>
-                {FINDING_STATUSES.map((st) => (
-                  <SelectItem key={st} value={st}>
-                    {statusMeta("finding", st).label}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        ) : (
-          <StatusBadge domain="finding" value={f.status} dot />
-        )}
-        <span className="hidden shrink-0 text-muted-foreground text-xs md:block">
-          {new Date(f.ts).toLocaleString("zh-CN")}
-        </span>
-        {f.finding_id && (
-          <Link
-            href={findingDetailHref(f.finding_id, contextTaskId, "findings")}
-            className="inline-flex shrink-0 items-center gap-0.5 text-muted-foreground text-xs hover:text-primary"
-            title="查看漏洞详情"
-          >
-            详情
-            <ArrowUpRightIcon className="size-3" />
-          </Link>
-        )}
+          <Badge variant="outline">流量证据 {f.traffic_count ?? 0} 条</Badge>
+          {f.assets && f.assets.length > 0 && (
+            <div className="hidden shrink-0 flex-wrap justify-end gap-1 sm:flex">
+              {f.assets.slice(0, 2).map((a) => (
+                <code
+                  key={a.id}
+                  className="max-w-[10rem] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
+                  title={`${a.type} · ${a.label}`}
+                >
+                  {a.label}
+                </code>
+              ))}
+              {f.assets.length > 2 && <span className="text-muted-foreground text-xs">+{f.assets.length - 2}</span>}
+            </div>
+          )}
+          {f.finding_id && !f.inherited ? (
+            <Select value={f.status} onValueChange={(v) => onStatus(f, v as FindingStatus)}>
+              <SelectTrigger size="sm" className="h-7 w-28 shrink-0 border-none px-1 shadow-none focus-visible:ring-0">
+                <StatusBadge domain="finding" value={f.status} dot />
+              </SelectTrigger>
+              <SelectContent position="popper" align="end">
+                <SelectGroup>
+                  {FINDING_STATUSES.map((st) => (
+                    <SelectItem key={st} value={st}>
+                      {statusMeta("finding", st).label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          ) : (
+            <StatusBadge domain="finding" value={f.status} dot />
+          )}
+          <span className="hidden shrink-0 text-muted-foreground text-xs md:block">
+            {new Date(f.ts).toLocaleString("zh-CN")}
+          </span>
+          {f.finding_id && (
+            <Link
+              href={findingDetailHref(f.finding_id, contextTaskId, "findings")}
+              className="inline-flex shrink-0 items-center gap-0.5 text-muted-foreground text-xs hover:text-primary"
+              title="查看漏洞详情"
+            >
+              详情
+              <ArrowUpRightIcon className="size-3" />
+            </Link>
+          )}
         </div>
       </div>
       {open && (
         <div className="bg-muted/30 px-4 pb-4 pl-11">
+          {/* 标题与摘要在行头会被截断；展开后先把完整内容显示出来，再进入
+              报文与原始证据，避免用户为了看全一句话还得去详情页。 */}
+          <div className="mb-3 flex min-w-0 flex-col gap-1">
+            <div className="break-words font-medium">{findingLabel(f)}</div>
+            {f.summary && <p className="whitespace-pre-wrap break-words text-muted-foreground text-xs">{f.summary}</p>}
+          </div>
           {f.finding_id ? (
             <>
               {/* 报文查看器直接放进内联展开（用户反馈：以前要跳到发现详情页才能看，
@@ -144,22 +147,28 @@ function Row({
                   findingId={String(f.finding_id)}
                   contextTask={contextTaskId}
                   readOnly={f.inherited}
-                  onChanged={() => {}}
+                  onChanged={() => {
+                    /* 行内展开不需要刷新外层列表 */
+                  }}
                 />
               </div>
               <details className="group">
                 <summary className="cursor-pointer font-medium text-muted-foreground text-xs select-none group-open:mb-1">
-                  原始证据 / PoC（点开收起）
+                  原始证据 / PoC
+                  <span className="ml-1 font-normal text-muted-foreground/70 group-open:hidden">（展开）</span>
+                  <span className="ml-1 hidden font-normal text-muted-foreground/70 group-open:inline">（收起）</span>
                 </summary>
-                <EvidenceView text={f.evidence} className="mt-1 max-h-72 overflow-y-auto" />
+                <div className="mt-1 min-w-0">
+                  <EvidenceView text={f.evidence} />
+                </div>
               </details>
             </>
           ) : (
             <>
               <div className="mb-1 font-medium text-muted-foreground text-xs">证据 / PoC</div>
-              <pre className="overflow-auto whitespace-pre-wrap rounded-md border bg-background p-3 font-mono text-xs">
-                {f.evidence}
-              </pre>
+              <div className="min-w-0">
+                <EvidenceView text={f.evidence} />
+              </div>
             </>
           )}
         </div>
@@ -323,17 +332,12 @@ export function FindingsTab({ taskId }: { taskId: string }) {
                 className="flex w-full items-center gap-2 border-b bg-muted/30 px-4 py-2 text-left text-xs text-muted-foreground hover:bg-accent/40"
                 aria-expanded={expanded}
               >
-                <ChevronRightIcon
-                  className={cn("size-3.5 shrink-0 transition-transform", expanded && "rotate-90")}
-                />
+                <ChevronRightIcon className={cn("size-3.5 shrink-0 transition-transform", expanded && "rotate-90")} />
                 <span className="min-w-0 flex-1 truncate">
                   来自任务 #{group.sourceTaskId} 的历史发现（{group.items.length} 条 · 只读）
                 </span>
               </button>
-              {expanded &&
-                group.items.map((f) => (
-                  <Row key={f.id} f={f} contextTaskId={taskId} onStatus={onStatus} />
-                ))}
+              {expanded && group.items.map((f) => <Row key={f.id} f={f} contextTaskId={taskId} onStatus={onStatus} />)}
             </div>
           );
         })}

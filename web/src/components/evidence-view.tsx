@@ -5,6 +5,7 @@ import * as React from "react";
 import { CopyIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { formatJsonForDisplay, parseEvidence } from "@/lib/evidence-format";
 import { cn } from "@/lib/utils";
 
 // EvidenceView 把 agent 写的 evidence 自由文本（curl 命令 + # 小节注释 + JSON
@@ -12,10 +13,11 @@ import { cn } from "@/lib/utils";
 // 解析，不改数据：
 //   - '# ' 开头        → 小节标题（主色、上边距分隔）
 //   - ``` 围栏          → 代码块
-//   - '{' 开头的长行    → 尝试 JSON 美化（parse 失败原样），超长默认折叠到 12 行
+//   - '{' 开头的长行    → JSON 美化 + 展开字符串里的 \n 转义，超长行自动换行
 //   - 其余行            → 等宽段落（保留 curl 命令原样）
+// 展开后必须能看到全部内容：这里不再做行数截断或横向滚动，长行一律换行显示。
 export function EvidenceView({ text, className }: { text: string; className?: string }) {
-  const blocks = React.useMemo(() => parseEvidence(text ?? ""), [text]);
+  const blocks = React.useMemo(() => parseEvidence(text), [text]);
   const [copied, setCopied] = React.useState(false);
 
   const copy = async () => {
@@ -29,7 +31,7 @@ export function EvidenceView({ text, className }: { text: string; className?: st
   };
 
   return (
-    <div className={cn("relative", className)}>
+    <div className={cn("relative min-w-0", className)}>
       <Button
         variant="ghost"
         size="icon-sm"
@@ -40,14 +42,14 @@ export function EvidenceView({ text, className }: { text: string; className?: st
       >
         <CopyIcon className={copied ? "text-primary" : undefined} />
       </Button>
-      <div className="flex flex-col gap-2 font-mono text-xs">
+      <div className="flex min-w-0 flex-col gap-2 pr-8 font-mono text-xs">
         {blocks.map((b, i) => {
           if (b.kind === "title") {
             return (
               <div
                 key={i}
                 className="mt-2 mb-1 border-primary/40 border-l-2 pl-2 font-semibold text-foreground first:mt-0"
-                >
+              >
                 {b.text}
               </div>
             );
@@ -59,7 +61,7 @@ export function EvidenceView({ text, className }: { text: string; className?: st
             return (
               <pre
                 key={i}
-                className="overflow-x-auto rounded border bg-muted/60 px-2 py-1.5 whitespace-pre-wrap"
+                className="overflow-x-hidden rounded border bg-muted/60 px-2 py-1.5 whitespace-pre-wrap [overflow-wrap:anywhere]"
               >
                 {b.text}
               </pre>
@@ -67,14 +69,14 @@ export function EvidenceView({ text, className }: { text: string; className?: st
           }
           if (b.kind === "list") {
             return (
-              <div key={i} className="flex gap-1.5">
+              <div key={i} className="flex min-w-0 gap-1.5">
                 <span className="text-muted-foreground select-none">•</span>
-                <span className="whitespace-pre-wrap">{b.text}</span>
+                <span className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{b.text}</span>
               </div>
             );
           }
           return (
-            <div key={i} className="whitespace-pre-wrap">
+            <div key={i} className="whitespace-pre-wrap [overflow-wrap:anywhere]">
               {b.text}
             </div>
           );
@@ -85,87 +87,10 @@ export function EvidenceView({ text, className }: { text: string; className?: st
 }
 
 function JsonBlock({ raw }: { raw: string }) {
-  const pretty = React.useMemo(() => {
-    try {
-      return JSON.stringify(JSON.parse(raw), null, 2);
-    } catch {
-      return raw;
-    }
-  }, [raw]);
-  const [expanded, setExpanded] = React.useState(false);
-  const lines = pretty.split("\n");
-  const clipped = !expanded && lines.length > 12;
+  const display = React.useMemo(() => formatJsonForDisplay(raw), [raw]);
   return (
-    <div className="rounded border bg-muted/60">
-      <pre
-        className={cn(
-          "overflow-auto px-2 py-1.5 whitespace-pre",
-          clipped ? "max-h-72 overflow-y-auto" : "",
-        )}
-      >
-        {clipped ? lines.slice(0, 12).join("\n") + "\n…" : pretty}
-      </pre>
-      {lines.length > 12 && (
-        <button
-          type="button"
-          className="text-muted-foreground hover:text-foreground w-full border-t px-2 py-1 text-left text-[11px]"
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded ? "收起 JSON" : `展开 JSON（共 ${lines.length} 行）`}
-        </button>
-      )}
+    <div className="min-w-0 overflow-hidden rounded border bg-muted/60">
+      <pre className="overflow-x-hidden px-2 py-1.5 whitespace-pre-wrap [overflow-wrap:anywhere]">{display}</pre>
     </div>
   );
-}
-
-type Block = { kind: "title" | "json" | "code" | "list" | "text"; text: string };
-
-export function parseEvidence(text: string): Block[] {
-  const lines = (text ?? "").replace(/\r\n/g, "\n").split("\n");
-  const blocks: Block[] = [];
-  let buf: string[] = [];
-  let inFence = false;
-
-  const flushText = () => {
-    if (buf.length) {
-      blocks.push({ kind: "text", text: buf.join("\n") });
-      buf = [];
-    }
-  };
-
-  for (const ln of lines) {
-    const trimmed = ln.trim();
-    if (trimmed.startsWith("```")) {
-      flushText();
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) {
-      blocks.push({ kind: "code", text: ln });
-      continue;
-    }
-    // JSON 行（以 { 或 [ 开头且能 parse → 独立美化块；跨行 JSON 由 parse 失败兜底原样）
-    if ((trimmed.startsWith("{") || trimmed.startsWith("[")) && trimmed.length > 40) {
-      flushText();
-      blocks.push({ kind: "json", text: trimmed });
-      continue;
-    }
-    if (/^#{1,4}\s/.test(trimmed)) {
-      flushText();
-      blocks.push({ kind: "title", text: trimmed.replace(/^#+\s*/, "") });
-      continue;
-    }
-    if (/^[-*]\s/.test(trimmed)) {
-      flushText();
-      blocks.push({ kind: "list", text: trimmed.replace(/^[-*]\s*/, "") });
-      continue;
-    }
-    if (trimmed === "") {
-      flushText();
-      continue;
-    }
-    buf.push(ln);
-  }
-  flushText();
-  return blocks;
 }
