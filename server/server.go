@@ -1196,6 +1196,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/proxypool/detect-local", s.proxyPoolDetectLocal)
 	mux.HandleFunc("POST /api/proxypool/subscription/fetch", s.proxyPoolSubscriptionFetch)
 	mux.HandleFunc("GET /api/proxypool/mihomo", s.proxyPoolMihomoStatus)
+	mux.HandleFunc("GET /api/proxypool/mihomo/config", s.proxyPoolMihomoConfig)
 	mux.HandleFunc("POST /api/proxypool/mihomo/install", s.proxyPoolMihomoInstall)
 	mux.HandleFunc("POST /api/proxypool/mihomo/start", s.proxyPoolMihomoStart)
 	mux.HandleFunc("POST /api/proxypool/mihomo/delays", s.proxyPoolMihomoDelays)

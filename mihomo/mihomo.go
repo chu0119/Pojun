@@ -239,9 +239,18 @@ func (m *Manager) Start(ctx context.Context, yamlText, configuredBinary string, 
 		if opts.StrictPort && requestedPort > 0 {
 			return m.Status(), fmt.Errorf("mixed-port %d 仍被占用，拒绝改用其他端口（代理池条目指向旧端口）", requestedPort)
 		}
-		port, err = freePort()
-		if err != nil {
-			return m.Status(), fmt.Errorf("选择 mixed-port 失败: %w", err)
+		// 优先复用上次成功监听的端口：每次重启都换随机端口会让代理池条目、
+		// 外部脚本和「检测本机代理」的端口配置立即失效。
+		if port <= 0 {
+			if last := m.readLastPort(); last > 0 && portFree(last) {
+				port = last
+			}
+		}
+		if port <= 0 || !portFree(port) {
+			port, err = freePort()
+			if err != nil {
+				return m.Status(), fmt.Errorf("选择 mixed-port 失败: %w", err)
+			}
 		}
 	}
 	if err := os.MkdirAll(m.dir, 0o755); err != nil {
@@ -317,6 +326,7 @@ func (m *Manager) Start(ctx context.Context, yamlText, configuredBinary string, 
 				m.lastErr = "mixed-port 已监听，但出口探测失败: " + probeErr.Error()
 				m.mu.Unlock()
 			}
+			m.rememberPort(port)
 			m.mu.Lock()
 			m.version = detectVersion(binary)
 			m.mu.Unlock()
@@ -900,6 +910,31 @@ func freePort() (int, error) {
 	}
 	defer ln.Close()
 	return ln.Addr().(*net.TCPAddr).Port, nil
+}
+
+// lastPortPath 记录上次成功监听的 mixed-port，用于重启时尽量保持端口稳定。
+func (m *Manager) lastPortPath() string { return filepath.Join(m.dir, "mixed-port") }
+
+func (m *Manager) readLastPort() int {
+	raw, err := os.ReadFile(m.lastPortPath())
+	if err != nil {
+		return 0
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || port <= 0 || port > 65535 {
+		return 0
+	}
+	return port
+}
+
+func (m *Manager) rememberPort(port int) {
+	if port <= 0 {
+		return
+	}
+	if err := os.MkdirAll(m.dir, 0o755); err != nil {
+		return
+	}
+	_ = os.WriteFile(m.lastPortPath(), []byte(strconv.Itoa(port)), 0o600)
 }
 
 func portFree(port int) bool {

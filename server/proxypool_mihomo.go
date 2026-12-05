@@ -44,6 +44,33 @@ func (s *Server) proxyPoolMihomoStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// proxyPoolMihomoConfig 把上次成功启动的配置当作订阅回退返回：机场订阅源
+// 暂时不可达时，节点管理页仍能基于上次应用的出口策略继续调整。
+// 响应只走已鉴权路由，与 subscription/fetch 的 clash_yaml 同级。
+func (s *Server) proxyPoolMihomoConfig(w http.ResponseWriter, r *http.Request) {
+	if s.m == nil || s.m.mihomo == nil {
+		writeErr(w, 503, "mihomo 管理器未初始化")
+		return
+	}
+	st := s.m.mihomo.Status()
+	if strings.TrimSpace(st.ConfigPath) == "" {
+		writeErr(w, 404, "还没有可用的 mihomo 配置")
+		return
+	}
+	raw, err := os.ReadFile(st.ConfigPath)
+	if err != nil {
+		writeErr(w, 404, "读取当前 mihomo 配置失败: "+err.Error())
+		return
+	}
+	res := parseSubscriptionText(string(raw))
+	if res.Format != "clash" {
+		writeErr(w, 409, "当前 mihomo 配置不是 Clash 格式")
+		return
+	}
+	res.Note = "来自上次成功启动的 mihomo 配置（订阅源不可用时的回退）；重启时规则仍会收敛为 MATCH"
+	writeJSON(w, 200, res)
+}
+
 func (s *Server) proxyPoolMihomoInstall(w http.ResponseWriter, r *http.Request) {
 	if s.m == nil || s.m.mihomo == nil {
 		writeErr(w, 503, "mihomo 管理器未初始化")

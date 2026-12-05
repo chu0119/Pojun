@@ -17,12 +17,14 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
+import { CLASH_SUB_URL_KEY as SUB_URL_KEY } from "@/lib/proxypool-subscription";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import type { MihomoStatus, ProxyPoolSubscription } from "@/lib/types";
 
@@ -65,7 +67,6 @@ type AppliedPlan = {
   at: string;
 };
 
-const SUB_URL_KEY = "pojun_clash_sub_url_v1";
 const SELECT_KEY = "pojun_clash_selection_v1";
 const DELAY_KEY = "pojun_clash_delays_v1";
 const PLAN_KEY = "pojun_clash_plan_v1";
@@ -116,6 +117,10 @@ export default function ClashNodesPage() {
   const [subURL, setSubURL] = React.useState("");
   const [subLoading, setSubLoading] = React.useState(false);
   const [sub, setSub] = React.useState<ProxyPoolSubscription | null>(null);
+  // 订阅拉取失败原因要留在页面上：toast 几秒就消失，用户回来只看到按钮置灰。
+  const [subError, setSubError] = React.useState("");
+  // 订阅源不可达时回退到当前运行配置，避免「内核在跑但页面无订阅可用」。
+  const [subFallback, setSubFallback] = React.useState(false);
   const [mode, setMode] = React.useState<PlanMode>("group");
   const [groupPick, setGroupPick] = React.useState("");
   const [nodePick, setNodePick] = React.useState("");
@@ -169,8 +174,12 @@ export default function ClashNodesPage() {
     const savedURL = getLocalStorageValue(SUB_URL_KEY) || "";
     if (savedURL) {
       setSubURL(savedURL);
-      // 刷新后自动重拉订阅，节点信息不再丢。
+      // 刷新后自动重拉订阅，节点信息不再丢；失败会回退到运行配置并持久提示。
       void fetchSub(savedURL, true);
+    } else {
+      // 可能刚在代理池页导入过订阅；没有地址时先尝试当前运行配置，
+      // 避免节点页空着且按钮无解释地置灰。
+      void loadRunningConfig(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -188,41 +197,66 @@ export default function ClashNodesPage() {
     writeJSON(DELAY_KEY, delays);
   }, [delays, sub]);
 
+  const applySubscription = (r: ProxyPoolSubscription, url: string) => {
+    setSub(r);
+    const names = (r.nodes ?? []).map((n) => n.name);
+    // 换订阅时旧延迟与节点不再对应（同名节点可能已是另一台服务器），整份作废。
+    const sameSub = url === "" || (getLocalStorageValue(SUB_URL_KEY) || "") === url;
+    // 与上次保存的勾选求交：保存过就沿用（含「故意清空」），没保存过或节点
+    // 全部改名时才默认全选。
+    const saved = readJSON<string[] | null>(SELECT_KEY, null);
+    const kept = Array.isArray(saved) ? saved.filter((n) => names.includes(n)) : [];
+    const keepSaved = Array.isArray(saved) && (saved.length === 0 || kept.length > 0);
+    setSelected(new Set(keepSaved ? kept : names));
+    setGroupPick((prev) =>
+      prev && (r.group_names ?? []).includes(prev) ? prev : (r.group_names?.[0] ?? ""),
+    );
+    setNodePick((prev) => (prev && names.includes(prev) ? prev : (names[0] ?? "")));
+    // 延迟结果只保留仍然存在的节点（写回 localStorage 由 delays 的持久化 effect 统一做）。
+    setDelays((prev) => {
+      if (!sameSub) return {};
+      const next: Record<string, DelayInfo> = {};
+      for (const n of names) if (prev[n]) next[n] = prev[n];
+      return next;
+    });
+    if (url) setLocalStorageValue(SUB_URL_KEY, url);
+  };
+
+  // 订阅源不可用时的回退：读取上次成功启动的配置，至少还能调整出口策略。
+  const loadRunningConfig = async (silent = false) => {
+    try {
+      const r = await api.proxyPoolMihomoConfig();
+      if (r.format !== "clash" || !r.clash_yaml) {
+        throw new Error("后端没有可用的运行配置");
+      }
+      applySubscription(r, "");
+      setSubFallback(true);
+      if (!silent) toast.info("已加载上次启动的 mihomo 配置", { duration: 6000 });
+      return true;
+    } catch (e) {
+      if (!silent) toast.error("读取上次启动的配置失败: " + String(e), { duration: 8000 });
+      return false;
+    }
+  };
+
   const fetchSub = async (rawURL: string, silent = false) => {
     const u = rawURL.trim();
     if (!u) {
-      toast.error("请填写订阅地址");
+      if (!silent) toast.error("请填写订阅地址");
       return;
     }
     setSubLoading(true);
+    setSubError("");
     try {
       const r = await api.proxyPoolSubscriptionFetch(u);
       if (r.format !== "clash") {
-        toast.error(r.note || "这不是 Clash 订阅（节点管理需要 Clash/mihomo YAML）");
+        const msg = r.note || "这不是 Clash 订阅（节点管理需要 Clash/mihomo YAML）";
+        setSubError(msg);
+        if (!silent) toast.error(msg);
         return;
       }
-      setSub(r);
-      const names = (r.nodes ?? []).map((n) => n.name);
-      // 换订阅时旧延迟与节点不再对应（同名节点可能已是另一台服务器），整份作废。
-      const sameSub = (getLocalStorageValue(SUB_URL_KEY) || "") === u;
-      // 与上次保存的勾选求交：保存过就沿用（含「故意清空」），没保存过或节点
-      // 全部改名时才默认全选。
-      const saved = readJSON<string[] | null>(SELECT_KEY, null);
-      const kept = Array.isArray(saved) ? saved.filter((n) => names.includes(n)) : [];
-      const keepSaved = Array.isArray(saved) && (saved.length === 0 || kept.length > 0);
-      setSelected(new Set(keepSaved ? kept : names));
-      setGroupPick((prev) =>
-        prev && (r.group_names ?? []).includes(prev) ? prev : (r.group_names?.[0] ?? ""),
-      );
-      setNodePick((prev) => (prev && names.includes(prev) ? prev : (names[0] ?? "")));
-      // 延迟结果只保留仍然存在的节点（写回 localStorage 由 delays 的持久化 effect 统一做）。
-      setDelays((prev) => {
-        if (!sameSub) return {};
-        const next: Record<string, DelayInfo> = {};
-        for (const n of names) if (prev[n]) next[n] = prev[n];
-        return next;
-      });
-      setLocalStorageValue(SUB_URL_KEY, u);
+      applySubscription(r, u);
+      setSubFallback(false);
       if (!silent) {
         toast.success(
           `订阅已解析：${r.nodes?.length ?? r.proxies ?? 0} 个节点、${r.group_names?.length ?? 0} 个分组`,
@@ -230,7 +264,15 @@ export default function ClashNodesPage() {
         );
       }
     } catch (e) {
-      toast.error("拉取订阅失败: " + String(e));
+      const msg = String(e);
+      setSubError(msg);
+      // 订阅源 502/超时不应让页面变成死胡同：内核还在跑时用当前配置兜底。
+      const ok = await loadRunningConfig(true);
+      if (ok) {
+        if (!silent) toast.warning("订阅源不可用，已回退到当前运行中的配置", { duration: 8000 });
+      } else if (!silent) {
+        toast.error("拉取订阅失败: " + msg);
+      }
     } finally {
       setSubLoading(false);
     }
@@ -500,7 +542,11 @@ export default function ClashNodesPage() {
                   <Badge variant="secondary">节点 {nodes.length}</Badge>
                   <Badge variant="secondary">分组 {groupNames.length}</Badge>
                   {sub.ignored ? <Badge variant="outline">忽略信息 {sub.ignored}</Badge> : null}
-                  <span className="text-muted-foreground">订阅地址已保存在本机浏览器，刷新会自动重拉</span>
+                  <span className="text-muted-foreground">
+                    {subFallback
+                      ? "当前使用上次启动的配置；填入订阅地址可恢复自动重拉"
+                      : "订阅地址已保存在本机浏览器，刷新会自动重拉"}
+                  </span>
                 </div>
                 {sub.note && <p className="break-words text-xs text-muted-foreground">{sub.note}</p>}
                 <div className="flex flex-wrap items-center gap-2">
@@ -650,6 +696,54 @@ export default function ClashNodesPage() {
             <CardTitle className="text-sm font-medium">出口策略</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
+            {!sub && (
+              <Alert variant={subError ? "destructive" : "default"}>
+                <AlertTitle>
+                  {subLoading ? "正在加载订阅…" : subError ? "订阅尚未加载" : "还没有订阅"}
+                </AlertTitle>
+                <AlertDescription>
+                  {subError ? `拉取失败：${subError}。` : ""}
+                  应用策略需要完整订阅 YAML；先在上方拉取订阅，或使用上次启动的配置。
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void fetchSub(subURL, false)}
+                      disabled={subLoading || !subURL.trim()}
+                    >
+                      重新拉取
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => void loadRunningConfig(false)}
+                      disabled={subLoading}
+                    >
+                      使用上次启动的配置
+                    </Button>
+                  </div>
+                </AlertDescription>
+              </Alert>
+            )}
+            {sub && subFallback && (
+              <Alert>
+                <AlertTitle>正在使用上次启动的配置</AlertTitle>
+                <AlertDescription>
+                  {subError ? `订阅源暂不可用（${subError}）。` : ""}
+                  节点和分组来自上次成功启动的 mihomo 配置；订阅恢复后可重新拉取。
+                  <div className="mt-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void fetchSub(subURL, false)}
+                      disabled={subLoading || !subURL.trim()}
+                    >
+                      重新拉取订阅
+                    </Button>
+                  </div>
+                </AlertDescription>
+              </Alert>
+            )}
             <div className="grid gap-1.5">
               <Label className="text-xs">策略</Label>
               <Select value={mode} onValueChange={(v) => setMode(v as PlanMode)}>
@@ -736,6 +830,16 @@ export default function ClashNodesPage() {
               <PlayIcon className="mr-1 size-4" />
               {status?.running ? "重启并应用策略" : "启动并应用策略"}
             </Button>
+
+            {!sub && (
+              <p className="text-xs text-muted-foreground">
+                {subLoading
+                  ? "订阅加载中，完成后即可应用策略。"
+                  : subError
+                    ? "订阅拉取失败；修复订阅源或使用上次启动的配置后才能应用。"
+                    : "先在上方拉取 Clash 订阅，按钮才可点击。"}
+              </p>
+            )}
 
             {applied && (
               <div className="rounded-md border bg-muted/30 p-2 text-xs">
