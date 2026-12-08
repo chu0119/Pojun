@@ -139,13 +139,62 @@ const (
 	maxWindowK     = 1000 // cap at 1M tokens (user request)
 )
 
+// defaultWindowKForModel 按模型名给出压缩窗口的保守默认值；用户显式配置的
+// ContextWindowK 始终优先（内部版 v0.12.0 下放：按模型解析压缩窗口）。
+func defaultWindowKForModel(model string) int {
+	m := strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case m == "":
+		return defaultWindowK
+	case strings.Contains(m, "minimax"):
+		return 1000 // M3.1 原生 1M，压缩阈值 ~930K 是用户明确要求的
+	case strings.Contains(m, "deepseek"):
+		if strings.Contains(m, "v4") {
+			// Flash 档虽然标称 1M，但 agentic 长上下文下注意力/指令跟随明显
+			// 退化，且上游更容易 120s 超时（524）。压缩窗口封顶 256K，让
+			// AutoCompact 在 ~23 万 token 就介入；非 flash 的 V4 仍按 1M。
+			if strings.Contains(m, "flash") {
+				return 256
+			}
+			return 1000 // DeepSeek V4 非 flash 预设标注 1M
+		}
+		return 128
+	case strings.Contains(m, "claude"):
+		return 200
+	case strings.Contains(m, "gemini"):
+		return 1000 // Gemini 1.5/2.x 普遍 1M
+	case strings.Contains(m, "gpt-4o"), strings.Contains(m, "gpt-4-turbo"), strings.Contains(m, "gpt-4-"):
+		return 128
+	case strings.Contains(m, "gpt-4.1"), strings.Contains(m, "gpt-5"):
+		return 400
+	case strings.Contains(m, "gpt"), strings.Contains(m, "o1"), strings.Contains(m, "o3"), strings.Contains(m, "o4"):
+		return 200
+	default:
+		return defaultWindowK
+	}
+}
+
+// isDeepSeekV4Flash 识别 DeepSeek V4 Flash 预设（agentic 长上下文退化档）。
+func isDeepSeekV4Flash(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	return strings.Contains(m, "deepseek") && strings.Contains(m, "v4") && strings.Contains(m, "flash")
+}
+
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →
-// a 200K default; otherwise clamped to [32K, 1M] so compaction stays effective.
+// a conservative per-model default (see defaultWindowKForModel); otherwise
+// clamped to [32K, 1M] so compaction stays effective.
 func (c Config) CompactionWindow() int {
 	k := c.ContextWindowK
 	if k <= 0 {
-		k = defaultWindowK
+		k = defaultWindowKForModel(c.Model)
+	}
+	// DeepSeek V4 Flash：即使配置里显式写了 1M（预设自动填的常见路径），
+	// agent 侧也封顶 256K。原因不是模型硬上限，而是 1M 窗口下 AutoCompact
+	// 要到 ~93 万 token 才触发，单意图实测能跑到几十万 token、上游 120s
+	// 超时（524）频发，推理质量反而下降。需要更长上下文时请换非 flash 模型。
+	if k > 256 && isDeepSeekV4Flash(c.Model) {
+		k = 256
 	}
 	if k < minWindowK {
 		k = minWindowK

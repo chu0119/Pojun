@@ -1610,15 +1610,45 @@ func (t *ToolSet) intentRoundAddCap() (capN, active, threshold int) {
 	if 2*workers > threshold {
 		threshold = 2 * workers
 	}
-	switch {
-	case active >= threshold:
-		capN = 0
-	case active >= threshold-2:
-		capN = 1
-	default:
-		capN = 3
-	}
+	// 内部版 v0.12.2：不再固定每轮 3 条——高核机器（workers=58）每轮 3 条永远
+	// 填不满 worker，规划派发饿死执行面。上限随空闲 worker 数推导，
+	// 夹在单轮硬上限 16 内（intentRoundAddCapFor 纯函数便于回归测试）。
+	capN = intentRoundAddCapFor(limit, workers, active)
 	return
+}
+
+// maxIntentAddPerRound 是单轮新增意图的硬上限。没有它，弱模型一次
+// 提交几十条方向时会把队列和成本一起打爆；但也不能像旧实现那样固定
+// 3 条——高核机器 workers=58 时，每轮 3 条永远填不满 worker。
+const maxIntentAddPerRound = 16
+
+// intentRoundAddCapFor 计算本轮新增上限（纯函数，便于回归测试）。
+// 语义与内部版 v0.12.2 一致：空闲 worker 数决定并发补充量，队列空位
+// 与单轮硬上限夹紧；队列满返回 0；worker 数未知时保守给 3。
+func intentRoundAddCapFor(limit, workers, active int) int {
+	if limit <= 0 {
+		return -1
+	}
+	if active >= limit {
+		return 0
+	}
+	if workers <= 0 {
+		return 3
+	}
+	headroom := workers - active
+	if headroom < 1 {
+		return 1
+	}
+	if queueRoom := limit - active; queueRoom < headroom {
+		headroom = queueRoom
+	}
+	if headroom < 1 {
+		return 1
+	}
+	if headroom > maxIntentAddPerRound {
+		headroom = maxIntentAddPerRound
+	}
+	return headroom
 }
 
 func (t *ToolSet) addIntent() actool.CoreTool {
