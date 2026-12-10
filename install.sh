@@ -23,7 +23,7 @@ set -euo pipefail
 # 保留用户全局 config（代理等可能写在那里），不设 GIT_CONFIG_GLOBAL。
 export GIT_CONFIG_NOSYSTEM=1 GIT_PROTOCOL_FROM_USER=0 GIT_TERMINAL_PROMPT=0
 
-REPO="chu0119/Pojun"
+REPO="shidevil/Pojun-i18n"
 INSTALL_DIR="/opt/pojun"
 SERVICE="pojun"
 RUN_USER="pojun"
@@ -1770,7 +1770,7 @@ OWASP/Amass|amass_linux_{arch}.tar.gz|amass
 hahwul/dalfox|dalfox-{verv}-linux-{arch2}.tar.gz|dalfox
 epi052/feroxbuster|{arch2}-linux-feroxbuster.tar.gz|feroxbuster
 OJ/gobuster|gobuster_Linux_{lin}.tar.gz|gobuster
-chu0119/Pojun|killwxapkg_linux_{arch}|killwxapkg
+shidevil/Pojun-i18n|killwxapkg_linux_{arch}|killwxapkg
 "
   local spec repo tmpl bin tag ver url asset file tmpd
   for spec in $specs; do

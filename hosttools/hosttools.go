@@ -276,9 +276,9 @@ case "$(uname -m)" in
   aarch64|arm64) WXARCH=arm64 ;;
   *) echo "killwxapkg: unsupported arch $(uname -m)" >&2; exit 1 ;;
 esac
-TAG=$(curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 https://api.github.com/repos/chu0119/Pojun/releases/latest 2>/dev/null | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4 || true)
+TAG=$(curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 https://api.github.com/repos/shidevil/Pojun-i18n/releases/latest 2>/dev/null | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4 || true)
 if [ -n "$TAG" ]; then
-  if curl -fsSL --retry 3 --connect-timeout 15 --max-time 300 -o /tmp/killwxapkg "https://github.com/chu0119/Pojun/releases/download/${TAG}/killwxapkg_linux_${WXARCH}"; then
+  if curl -fsSL --retry 3 --connect-timeout 15 --max-time 300 -o /tmp/killwxapkg "https://github.com/shidevil/Pojun-i18n/releases/download/${TAG}/killwxapkg_linux_${WXARCH}"; then
     install -m 0755 /tmp/killwxapkg /usr/local/bin/killwxapkg
     rm -f /tmp/killwxapkg
     exit 0

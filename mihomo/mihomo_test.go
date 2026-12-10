@@ -491,3 +491,26 @@ func TestWaitPortFree(t *testing.T) {
 		t.Fatalf("port did not become free after close: %v", err)
 	}
 }
+
+func TestRememberLastPort(t *testing.T) {
+	m := New(t.TempDir())
+	if got := m.readLastPort(); got != 0 {
+		t.Fatalf("初始端口=%d，期望 0", got)
+	}
+	m.rememberPort(7897)
+	if got := m.readLastPort(); got != 7897 {
+		t.Fatalf("写回端口=%d，期望 7897", got)
+	}
+	if err := os.WriteFile(m.lastPortPath(), []byte("not-a-port"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.readLastPort(); got != 0 {
+		t.Fatalf("非法内容端口=%d，期望 0", got)
+	}
+	if err := os.WriteFile(m.lastPortPath(), []byte("70000"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.readLastPort(); got != 0 {
+		t.Fatalf("越界端口=%d，期望 0", got)
+	}
+}

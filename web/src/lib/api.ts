@@ -1180,6 +1180,8 @@ export const api = {
     }>(`/proxypool/detect-local`, payload ?? {}),
   proxyPoolMihomoStatus: () =>
     get<{ ok: boolean; status: MihomoStatus; path: string }>(`/proxypool/mihomo`),
+  // 订阅源不可用时的回退：当前运行中的 mihomo 配置。
+  proxyPoolMihomoConfig: () => get<ProxyPoolSubscription>(`/proxypool/mihomo/config`),
   proxyPoolMihomoInstall: (payload?: {
     proxy?: string;
     url?: string;

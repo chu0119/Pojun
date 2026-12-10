@@ -228,7 +228,7 @@ build_target() {
   go build \
     -tags embedui \
     -trimpath \
-    -ldflags "-s -w -buildid= -X main.version=${POJUN_BUILD_VERSION}" \
+    -ldflags "-s -w -buildid= -X main.version=${POJUN_BUILD_VERSION} -X github.com/chu0119/pojun/selfupdate.Repo=${POJUN_UPDATE_REPO:-shidevil/Pojun-i18n}" \
     -o "$output" \
     ./cmd/pojun
 
@@ -246,7 +246,7 @@ build_target() {
     GOARCH="$goarch" \
     go build \
       -trimpath \
-      -ldflags "-s -w -buildid= -X main.version=${POJUN_BUILD_VERSION}" \
+      -ldflags "-s -w -buildid= -X main.version=${POJUN_BUILD_VERSION} -X github.com/chu0119/pojun/selfupdate.Repo=${POJUN_UPDATE_REPO:-shidevil/Pojun-i18n}" \
       -o "$hostd_output" \
       ./cmd/pojun-hostd
     compress_binary "$hostd_output" "$goos"
@@ -260,7 +260,7 @@ build_target() {
     GOARCH="$goarch" \
     go build \
       -trimpath \
-      -ldflags "-s -w -buildid= -X main.version=${POJUN_BUILD_VERSION}" \
+      -ldflags "-s -w -buildid= -X main.version=${POJUN_BUILD_VERSION} -X github.com/chu0119/pojun/selfupdate.Repo=${POJUN_UPDATE_REPO:-shidevil/Pojun-i18n}" \
       -o "$maint_output" \
       ./cmd/pojun-maint
     compress_binary "$maint_output" "$goos"
