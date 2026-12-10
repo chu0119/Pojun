@@ -1,10 +1,19 @@
 package server
 
 import (
+	"context"
+	"net"
 	"testing"
 
 	"github.com/chu0119/pojun/traffic"
 )
+
+type localPortSettings map[string]string
+
+func (s localPortSettings) GetSetting(key string) (string, bool, error) {
+	v, ok := s[key]
+	return v, ok, nil
+}
 
 func TestParseLocalPorts(t *testing.T) {
 	got := parseLocalPorts("7897, 7897, abc, 0, 70000, 1080")
@@ -49,6 +58,72 @@ func TestIsLoopbackHost(t *testing.T) {
 	for _, h := range []string{"10.0.0.1", "example.com", ""} {
 		if isLoopbackHost(h) {
 			t.Fatalf("%s 不应判定为回环", h)
+		}
+	}
+}
+
+func TestMarkCandidateSource(t *testing.T) {
+	cands := []localProxyCandidate{
+		{Port: 7897, Source: "clash-port"},
+		{Port: 9090, Source: "clash-port"},
+	}
+	markCandidateSource(cands, 7897, "mihomo-managed")
+	if cands[0].Source != "mihomo-managed" || cands[1].Source != "clash-port" {
+		t.Fatalf("来源标注异常: %+v", cands)
+	}
+	markCandidateSource(cands, 0, "ignored")
+	if cands[0].Source != "mihomo-managed" || cands[1].Source != "clash-port" {
+		t.Fatalf("端口 0 不应改动来源: %+v", cands)
+	}
+	if got := managedMihomoPort(nil); got != 0 {
+		t.Fatalf("nil Manager 的端口=%d，期望 0", got)
+	}
+}
+
+// 端口在监听但经它出网失败时，Listening 必须为 true、OK 为 false——
+// 前端据此区分「Clash 没启动」与「内核在跑但出口节点不可用」。
+func TestDetectLocalProxyCandidatesMarksListening(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	// 只探测一个必然关闭的端口 + 测试监听端口：设置里给 1，避免 12 个默认端口
+	// 拖慢用例。
+	cands := detectLocalProxyCandidates(
+		context.Background(),
+		localPortSettings{settingProxyLocalPorts: "1"},
+		[]int{port},
+		"http://127.0.0.1:9/unreachable",
+	)
+	var got *localProxyCandidate
+	for i := range cands {
+		if cands[i].Port == port {
+			got = &cands[i]
+		}
+	}
+	if got == nil {
+		t.Fatalf("结果里没有端口 %d: %+v", port, cands)
+	}
+	if !got.Listening {
+		t.Fatalf("端口 %d 正在监听，Listening 应为 true: %+v", port, *got)
+	}
+	if got.OK {
+		t.Fatalf("接受后立即关闭的连接不应被判为可用: %+v", *got)
+	}
+	for _, c := range cands {
+		if c.Port == 1 && c.Listening {
+			t.Fatalf("端口 1 未监听却标为 listening: %+v", c)
 		}
 	}
 }

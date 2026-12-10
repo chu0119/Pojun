@@ -24,6 +24,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   Dialog,
   DialogContent,
@@ -39,6 +40,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
+import { setLocalStorageValue } from "@/lib/local-storage.client";
+import { CLASH_SUB_URL_KEY } from "@/lib/proxypool-subscription";
 import type {
   LocalProxyCandidate,
   MihomoStatus,
@@ -158,16 +161,20 @@ export default function ProxyPoolPage() {
 
   // 订阅拉取：URI 列表直接导入；Clash YAML 展示「mihomo 启动 / 本机 Clash / 直连节点」三条路。
   const importSubscription = async () => {
-    if (!subURL.trim()) {
+    const url = subURL.trim();
+    if (!url) {
       toast.error("请填写订阅地址");
       return;
     }
     setSubLoading(true);
     try {
-      const r = await api.proxyPoolSubscriptionFetch(subURL.trim());
+      const r = await api.proxyPoolSubscriptionFetch(url);
       setSubResult(r);
       setOutbound(r.group_names?.[0] ?? "");
       if (r.format === "clash") {
+        // 与「Clash 节点管理」共享地址：那边刷新时会自动重拉，避免用户
+        // 在两个页面重复输入，也避免节点页因没有订阅而按钮静默置灰。
+        setLocalStorageValue(CLASH_SUB_URL_KEY, url);
         toast.info(
           `识别到 Clash YAML：${r.proxies ?? 0} 个节点，${r.direct_nodes ?? 0} 个可直接用；请选择 mihomo 启动或检测本机 Clash`,
           { duration: 8000 },
@@ -287,10 +294,22 @@ export default function ProxyPoolPage() {
     setLocalBusy(true);
     try {
       const r = await api.proxyPoolDetectLocal({ ports, use });
-      setLocalCandidates(r.candidates ?? []);
-      const ok = (r.candidates ?? []).filter((c) => c.ok).length;
+      const cands = r.candidates ?? [];
+      setLocalCandidates(cands);
+      const ok = cands.filter((c) => c.ok).length;
+      const listening = cands.filter((c) => c.listening).length;
       if (ok === 0) {
-        toast.warning("没有发现可用本机 Clash 端口；请先启动 Clash/mihomo，或检查端口设置");
+        if (listening > 0) {
+          toast.warning(
+            `${listening} 个端口在监听，但经它们出网失败；出口节点或规则可能不可用，详情见检测结果`,
+            { duration: 10000 },
+          );
+        } else {
+          toast.warning(
+            `没有发现正在监听的本地 Clash 端口（已探测 ${cands.length} 个）；若 Clash 使用自定义端口，请启动平台 mihomo 或填写端口设置`,
+            { duration: 10000 },
+          );
+        }
       } else {
         toast.success(`发现 ${ok} 个可用本机端口${use ? `，已加入 ${r.added} 条` : ""}`);
       }
@@ -473,6 +492,9 @@ export default function ProxyPoolPage() {
     setSelected(new Set());
     setCheckRows([]);
   };
+
+  const localOK = localCandidates.filter((c) => c.ok).length;
+  const localListening = localCandidates.filter((c) => c.listening).length;
 
   return (
     <div className="flex h-full flex-col gap-4 overflow-y-auto p-4">
@@ -806,6 +828,39 @@ export default function ProxyPoolPage() {
           </Button>
         </div>
       </div>
+
+      {localCandidates.length > 0 && (
+        <Alert variant={localOK > 0 ? "default" : "destructive"}>
+          <AlertTitle>本机代理检测结果</AlertTitle>
+          <AlertDescription>
+            <p>
+              {localOK > 0
+                ? `发现 ${localOK} 个可用端口${
+                    localListening > localOK
+                      ? `；另有 ${localListening - localOK} 个端口在监听但出网失败`
+                      : ""
+                  }。`
+                : localListening > 0
+                  ? `有 ${localListening} 个端口在监听，但经它们出网失败：请检查出口节点/规则，而不是重启 Clash。`
+                  : `没有端口在监听（共探测 ${localCandidates.length} 个）。如果 Clash 使用自定义端口，请启动平台 mihomo，或把端口写入设置。`}
+            </p>
+            <div className="mt-2 max-h-32 overflow-y-auto rounded border p-2 font-mono text-[11px]">
+              {localCandidates.map((c) => (
+                <div key={c.url} className={c.ok ? "text-emerald-600" : "text-muted-foreground"}>
+                  {c.ok ? "✓" : c.listening ? "!" : "×"} {c.url}
+                  {c.source === "mihomo-managed" ? " · 平台内核" : ""}
+                  {c.ok
+                    ? ` · ${c.latency_ms}ms${c.exit_ip ? ` · ${c.exit_ip}` : ""}`
+                    : ` · ${c.error ?? (c.listening ? "出网失败" : "不可用")}`}
+                </div>
+              ))}
+            </div>
+            <Button variant="ghost" size="sm" className="mt-1" onClick={() => setLocalCandidates([])}>
+              收起
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
 
       <p className="text-xs text-muted-foreground">
         {!enabled

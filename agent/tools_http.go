@@ -36,6 +36,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -306,6 +307,7 @@ type httpOutcome struct {
 	ContentType string
 	Bytes       int64
 	Millis      int64
+	Attempts    int
 	Headers     map[string]string
 	BodySnippet string
 	BodyTrunc   bool
@@ -407,6 +409,24 @@ func looksTextual(ct string, head []byte) bool {
 }
 
 // doHTTP 执行一次请求并把响应体落到工作目录（超长时返回文件指针）。
+// retryableHTTPStatus 判定值得退避重试的瞬时限流/过载状态码（内部版 v0.12.0）。
+func retryableHTTPStatus(code int) bool {
+	switch code {
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return false
+}
+
+// retryAfter 解析 Retry-After 的秒数形式（HTTP-date 形式忽略，退回指数退避）。
+func retryAfter(v string) time.Duration {
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return time.Duration(n) * time.Second
+}
+
 func (t *ToolSet) doHTTP(ctx context.Context, a httpArgs, jar http.CookieJar) httpOutcome {
 	out := httpOutcome{}
 	u, err := url.Parse(strings.TrimSpace(a.URL))
@@ -505,7 +525,37 @@ func (t *ToolSet) doHTTP(ctx context.Context, a httpArgs, jar http.CookieJar) ht
 		req.SetBasicAuth(user, pass)
 	}
 	start := time.Now()
+	// 429/503/504 是有意义的瞬时限流/过载信号（内部版 v0.12.0 下放）：同一请求
+	// 退避后重试，比模型反复手动 curl 同一 URL 更省轮次，也不会把 WAF 的限速
+	// 当成「目标不可用」。只重试可重放的请求（strings.Reader 自动设置 GetBody）。
 	resp, err := client.Do(req)
+	out.Attempts = 1
+	replayable := req.GetBody != nil || req.Body == nil
+	for attempt := 1; err == nil && replayable && retryableHTTPStatus(resp.StatusCode) && attempt <= 2; attempt++ {
+		delay := time.Duration(attempt) * 800 * time.Millisecond
+		if ra := retryAfter(resp.Header.Get("Retry-After")); ra > 0 && ra <= 8*time.Second {
+			delay = ra
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+			resp = nil
+		case <-time.After(delay):
+		}
+		if err != nil || resp == nil {
+			break
+		}
+		next := req.Clone(ctx)
+		if req.GetBody != nil {
+			if b, gerr := req.GetBody(); gerr == nil {
+				next.Body = b
+			}
+		}
+		resp, err = client.Do(next)
+		out.Attempts++
+	}
 	out.Millis = time.Since(start).Milliseconds()
 	if err != nil {
 		out.Err = err

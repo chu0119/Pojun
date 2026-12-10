@@ -2608,6 +2608,8 @@ export interface ProxyPoolSubscription {
 export interface LocalProxyCandidate {
   url: string;
   port: number;
+  /** 端口在监听；ok 还要求经它真实出网成功。 */
+  listening?: boolean;
   ok: boolean;
   latency_ms: number;
   exit_ip?: string;

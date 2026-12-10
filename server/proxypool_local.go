@@ -35,13 +35,16 @@ const (
 var defaultLocalProxyPorts = []int{7890, 7891, 7897, 7898, 7899, 1080, 10808, 10809, 12500, 2080, 8889, 9090}
 
 type localProxyCandidate struct {
-	URL       string `json:"url"`
-	Port      int    `json:"port"`
+	URL  string `json:"url"`
+	Port int    `json:"port"`
+	// Listening 表示 TCP 端口在监听。OK 还要求经它真实出网成功：两者分开，
+	// 前端才能区分「Clash 没启动」和「内核在跑但出口节点/规则不可用」。
+	Listening bool   `json:"listening"`
 	OK        bool   `json:"ok"`
 	LatencyMS int64  `json:"latency_ms"`
 	ExitIP    string `json:"exit_ip,omitempty"`
 	Error     string `json:"error,omitempty"`
-	Source    string `json:"source"` // clash-port / global-proxy / subscription-port
+	Source    string `json:"source"` // clash-port / mihomo-managed / global-proxy / subscription-port
 }
 
 // parseLocalPorts 解析设置里的端口列表；空/非法时回退默认列表。
@@ -115,6 +118,7 @@ func detectLocalProxyCandidates(ctx context.Context, pg interface {
 				return
 			}
 			_ = conn.Close()
+			c.Listening = true
 			// 主验活目标失败时用 generate_204 兜底：部分 Clash 规则会拦截 ipify，
 			// 但 204 探测仍能证明「这个端口能出网」。
 			probes := []string{target, "http://www.gstatic.com/generate_204"}
@@ -231,7 +235,14 @@ func autoDetectLocalProxyForManager(ctx context.Context, m *Manager) {
 			}
 		}
 	}
+	// 平台自管内核的端口是随机分配的，默认端口列表不可能覆盖；不带上它，
+	// 「检测本机代理」会对着正在运行的 mihomo 报「没有发现可用端口」。
+	managedPort := managedMihomoPort(m)
+	if managedPort > 0 {
+		extra = append(extra, managedPort)
+	}
 	cands := detectLocalProxyCandidates(ctx, m.pg, extra, "")
+	markCandidateSource(cands, managedPort, "mihomo-managed")
 	added := addLocalCandidates(st, cands, "")
 	if added == 0 {
 		return
@@ -270,6 +281,30 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// managedMihomoPort 返回平台自管 mihomo 当前监听的 mixed-port；未运行返回 0。
+func managedMihomoPort(m *Manager) int {
+	if m == nil || m.mihomo == nil {
+		return 0
+	}
+	st := m.mihomo.Status()
+	if !st.Running || st.Port <= 0 {
+		return 0
+	}
+	return st.Port
+}
+
+// markCandidateSource 给指定端口打来源标。端口为 0 时不做任何事。
+func markCandidateSource(cands []localProxyCandidate, port int, source string) {
+	if port <= 0 {
+		return
+	}
+	for i := range cands {
+		if cands[i].Port == port {
+			cands[i].Source = source
+		}
+	}
+}
+
 // proxyPoolDetectLocal 是 UI 的「检测本机 Clash」入口。
 func (s *Server) proxyPoolDetectLocal(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -281,7 +316,13 @@ func (s *Server) proxyPoolDetectLocal(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Target) == "" {
 		req.Target = settingOr(s.m.pg, settingProxyCheckTarget, defaultProxyCheckTarget)
 	}
-	cands := detectLocalProxyCandidates(r.Context(), s.m.pg, req.Ports, req.Target)
+	managedPort := managedMihomoPort(s.m)
+	extra := append([]int(nil), req.Ports...)
+	if managedPort > 0 {
+		extra = append(extra, managedPort)
+	}
+	cands := detectLocalProxyCandidates(r.Context(), s.m.pg, extra, req.Target)
+	markCandidateSource(cands, managedPort, "mihomo-managed")
 	added := 0
 	if req.Use {
 		var err error
