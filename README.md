@@ -9,8 +9,8 @@
 > 破军，北斗第七星，主杀伐、主变局。<br/>
 > 找到防线的破口，并把破口证明给你看。
 
-[![Release](https://img.shields.io/github/v/release/chu0119/Pojun?label=%E7%89%88%E6%9C%AC&color=red)](https://github.com/chu0119/Pojun/releases)
-[![CI](https://github.com/chu0119/Pojun/actions/workflows/ci.yml/badge.svg)](https://github.com/chu0119/Pojun/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/shidevil/Pojun-i18n?label=%E7%89%88%E6%9C%AC&color=red)](https://github.com/shidevil/Pojun-i18n/releases)
+[![CI](https://github.com/shidevil/Pojun-i18n/actions/workflows/ci.yml/badge.svg)](https://github.com/shidevil/Pojun-i18n/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 ![Go](https://img.shields.io/badge/Go-1.24+-00ADD8?logo=go&logoColor=white)
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Docker-lightgrey)
@@ -33,13 +33,13 @@
 **Linux（Debian / Ubuntu / RHEL / Kali 等，root 执行，全自动交互安装）：**
 
 ```bash
-curl -fsSL https://github.com/chu0119/Pojun/releases/latest/download/install.sh | sudo bash
+curl -fsSL https://github.com/shidevil/Pojun-i18n/releases/latest/download/install.sh | sudo bash
 ```
 
 **macOS 13+（Apple Silicon / Intel，一条命令，不需要 sudo）：**
 
 ```bash
-curl -fsSL https://github.com/chu0119/Pojun/releases/latest/download/install.sh | bash
+curl -fsSL https://github.com/shidevil/Pojun-i18n/releases/latest/download/install.sh | bash
 ```
 
 自动完成：Homebrew 检测（没有就装）→ PostgreSQL 16 安装与服务化 → 下载并
@@ -50,7 +50,7 @@ curl -fsSL https://github.com/chu0119/Pojun/releases/latest/download/install.sh 
 **Windows / 已有 Docker（工具链全在镜像里，宿主机零安装）：**
 
 ```bash
-git clone --depth 1 https://github.com/chu0119/Pojun.git pojun && cd pojun
+git clone --depth 1 https://github.com/shidevil/Pojun-i18n.git pojun && cd pojun
 cp .env.example .env    # Windows 用 copy；至少改 POSTGRES_PASSWORD
 # Windows（Docker Desktop，WSL2 后端）：
 docker compose -f docker-compose.yml -f docker-compose.windows.yml up -d
@@ -1019,7 +1019,7 @@ flowchart TB
 在**全新 Linux 服务器**（Debian/Ubuntu/CentOS/RHEL/Kali 等）上以 root 执行：
 
 ```bash
-curl -fsSL https://github.com/chu0119/Pojun/releases/latest/download/install.sh | sudo bash
+curl -fsSL https://github.com/shidevil/Pojun-i18n/releases/latest/download/install.sh | sudo bash
 ```
 
 脚本会交互式问你（直接回车用默认值）：
@@ -1034,7 +1034,7 @@ curl -fsSL https://github.com/chu0119/Pojun/releases/latest/download/install.sh 
 
 ```bash
 # 全默认（二进制、直连）
-curl -fsSL https://github.com/chu0119/Pojun/releases/latest/download/install.sh | sudo bash -s -- -y
+curl -fsSL https://github.com/shidevil/Pojun-i18n/releases/latest/download/install.sh | sudo bash -s -- -y
 # 带代理 + 顺装常用渗透工具
 curl -fsSL .../install.sh | sudo bash -s -- --install-proxy=http://10.0.0.14:7897 --with-tools
 # Docker 形态
@@ -1049,7 +1049,7 @@ curl -fsSL .../install.sh | sudo bash -s -- --mode=docker
 已经会用 Docker 的话，不需要 install.sh：
 
 ```bash
-git clone --depth 1 https://github.com/chu0119/Pojun.git pojun && cd pojun
+git clone --depth 1 https://github.com/shidevil/Pojun-i18n.git pojun && cd pojun
 cp .env.example .env      # 至少改 POSTGRES_PASSWORD；POJUN_TAG 可钉到具体版本（如 v0.4.123）
 docker compose up -d      # → http://127.0.0.1:8787
 ```
@@ -1057,7 +1057,7 @@ docker compose up -d      # → http://127.0.0.1:8787
 **Windows（Docker Desktop，WSL2 后端）**：
 
 ```powershell
-git clone --depth 1 https://github.com/chu0119/Pojun.git pojun; cd pojun
+git clone --depth 1 https://github.com/shidevil/Pojun-i18n.git pojun; cd pojun
 copy .env.example .env    # 至少改 POSTGRES_PASSWORD
 docker compose -f docker-compose.yml -f docker-compose.windows.yml up -d
 # → http://127.0.0.1:8787
@@ -1073,7 +1073,7 @@ docker compose -f docker-compose.yml -f docker-compose.windows.yml up -d
 - 其余与 Linux 相同：镜像内置常用渗透工具链 / LibreOffice / Playwright，无需在
   Windows 宿主机安装任何工具链。建议 Docker Desktop 分配 ≥8G 内存。
 
-- 镜像 `ghcr.io/chu0119/pojun`，amd64/arm64 双架构，`POJUN_TAG` 默认 `latest`；
+- 镜像 `ghcr.io/shidevil/pojun-english`，amd64/arm64 双架构，`POJUN_TAG` 默认 `latest`；
   渗透工具随镜像内置（与二进制 `--with-tools` 同一套）：nmap / masscan /
   sqlmap / hydra / whatweb / nikto / ffuf / john / impacket / socat /
   proxychains / nuclei / httpx / subfinder / naabu / dnsx / katana / tlsx /
@@ -1086,7 +1086,7 @@ docker compose -f docker-compose.yml -f docker-compose.windows.yml up -d
 
 ### 方式三：下载预编译包（Linux / macOS，amd64 与 arm64）
 
-到 [Releases](https://github.com/chu0119/Pojun/releases) 下载对应平台包
+到 [Releases](https://github.com/shidevil/Pojun-i18n/releases) 下载对应平台包
 `pojun-<版本>-<平台>-<架构>.zip`（附 SHA256SUMS），解压后：
 
 ```bash
