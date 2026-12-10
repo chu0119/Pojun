@@ -997,7 +997,8 @@ describe("i18n-sync.yml", () => {
   const syncStep = (what) => findStep(steps("sync"), SYNC_STEPS[what], what);
 
   test("triggers every 30 minutes and by hand; one run at a time, never cancelled midway; top-level contents: read", () => {
-    assert.deepEqual(doc().on, { schedule: [{ cron: "*/30 * * * *" }], workflow_dispatch: {} });
+    // :17 and :47, not :00 and :30: GitHub delays scheduled runs at the start of the hour and may drop them under load.
+    assert.deepEqual(doc().on, { schedule: [{ cron: "17,47 * * * *" }], workflow_dispatch: {} });
     assert.deepEqual(doc().concurrency, { group: "i18n-sync", "cancel-in-progress": false });
     assert.deepEqual(doc().permissions, { contents: "read" });
   });
