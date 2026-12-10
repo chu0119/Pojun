@@ -1,0 +1,16 @@
+# Every file allowed under .github/workflows/, one file name per line (i18n/README.md, Operator guide, step 5).
+# The i18n-sync job reads this list from main, never from the merged branch: after merging an upstream release, it
+# refuses to push when .github/workflows/ holds any other file (added or renamed upstream), or when the merge changed
+# one of our four workflows or this file. A workflow on sync/upstream runs on its push and its PR, with whatever
+# permissions it declares, before anyone has reviewed it. Add a name here only after reading that workflow.
+
+# Upstream's, kept in the tree but disabled in this repository (the sync preflight checks all three).
+release.yml
+ci.yml
+macos-install-smoke.yml
+
+# Ours: they change only on main.
+i18n-ci.yml
+i18n-release.yml
+i18n-sync.yml
+localized-release.yml

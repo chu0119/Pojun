@@ -1,0 +1,98 @@
+# Pojun localization glossary: the single source of truth for security terms.
+#
+# Every translation request carries these pairs, and the validator rejects a translation that does not use
+# the term for its language whenever the Chinese term occurs in the source string. A change here alters how a
+# security product speaks in three languages, so review edits in a PR (ideally by someone fluent in the
+# language) and re-check catalog rows that use the term.
+#
+# Rules: every entry needs zh, en, ja and ko, all non-empty; zh values are unique. Matching is case-insensitive.
+# ja and ko: the translation must contain the term as written ("취약점" matches "취약점을").
+# en: the translation must contain the term's stem, the term minus one trailing ies/y/es/e/s on its last word
+# (kept whole if the stem would be under 3 characters), so "vulnerability" accepts "vulnerabilities" and
+# "explore" accepts "exploring". Write the singular or base form.
+
+terms:
+  - zh: SQL 注入
+    en: SQL injection
+    ja: SQLインジェクション
+    ko: SQL 인젝션
+  - zh: XSS
+    en: XSS
+    ja: XSS
+    ko: XSS
+  - zh: 漏洞
+    en: vulnerability
+    ja: 脆弱性
+    ko: 취약점
+  - zh: 越权
+    en: broken access control
+    ja: アクセス制御の不備
+    ko: 취약한 접근 통제
+  - zh: 提权
+    en: privilege escalation
+    ja: 権限昇格
+    ko: 권한 상승
+  - zh: 资产
+    en: asset
+    ja: 資産
+    ko: 자산
+  - zh: 任务
+    en: task
+    ja: タスク
+    ko: 작업
+  - zh: 靶标
+    en: target
+    ja: ターゲット
+    ko: 대상
+  - zh: 授权范围
+    en: authorized scope
+    ja: 認可範囲
+    ko: 인가 범위
+  - zh: 拦截
+    en: intercept
+    ja: ブロック
+    ko: 차단
+  - zh: 审批
+    en: approval
+    ja: 承認
+    ko: 승인
+  - zh: 证据
+    en: evidence
+    ja: エビデンス
+    ko: 증거
+  - zh: 报告
+    en: report
+    ja: レポート
+    ko: 보고서
+  - zh: 探索
+    en: exploration
+    ja: 探索
+    ko: 탐색
+  - zh: 反弹 shell
+    en: reverse shell
+    ja: リバースシェル
+    ko: 리버스 셸
+  - zh: 渗透测试
+    en: penetration test
+    ja: ペネトレーションテスト
+    ko: 침투 테스트
+  - zh: 扫描
+    en: scan
+    ja: スキャン
+    ko: 스캔
+  - zh: 凭据
+    en: credential
+    ja: 認証情報
+    ko: 자격 증명
+  - zh: 命令注入
+    en: command injection
+    ja: コマンドインジェクション
+    ko: 명령어 인젝션
+  - zh: 远程代码执行
+    en: remote code execution
+    ja: リモートコード実行
+    ko: 원격 코드 실행
+  - zh: 出口
+    en: egress
+    ja: 出口
+    ko: 출구

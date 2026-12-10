@@ -1,0 +1,59 @@
+# Localization tooling tests (i18n/tools). Several tests read real repository files (the files apply-patches edits,
+# web/src, web/next.config.mjs, the upstream release workflow and its fingerprint), so an upstream sync that moves an
+# anchor fails here, on the sync PR, instead of in a release. `paths` must therefore cover every file the suite reads
+# (i18n/tools/test/workflows.test.mjs checks it).
+name: i18n-ci
+
+on:
+  pull_request:
+    paths:
+      - "i18n/**"
+      - "web/src/**"
+      - "web/next.config.mjs"
+      - "web/package.json"
+      - "web/package-lock.json"
+      - "install.sh"
+      - "build.sh"
+      - "docker-compose.yml"
+      - ".env.example"
+      - "README.md"
+      - "hosttools/hosttools.go"
+      - ".github/workflows/**"
+  push:
+    branches: [main]
+    paths:
+      - "i18n/**"
+      - "web/src/**"
+      - "web/next.config.mjs"
+      - "web/package.json"
+      - "web/package-lock.json"
+      - "install.sh"
+      - "build.sh"
+      - "docker-compose.yml"
+      - ".env.example"
+      - "README.md"
+      - "hosttools/hosttools.go"
+      - ".github/workflows/**"
+
+permissions:
+  contents: read
+
+jobs:
+  tools:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            i18n/tools/package-lock.json
+      # The language-switcher and <Tagged> tests load web/src through web's own react (test/helpers/load-web-ts.mjs).
+      - name: Install web dependencies
+        run: npm ci
+        working-directory: web
+      - name: Test
+        run: npm ci && npm test
+        working-directory: i18n/tools

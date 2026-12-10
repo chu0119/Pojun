@@ -31,7 +31,7 @@ func (s *Server) webuiHandler() http.Handler {
 		if err != nil {
 			panic(err)
 		}
-		webuiHandlerCached = newWebuiHandler(root)
+		webuiHandlerCached = newWebuiLocaleHandler(root)
 	})
 	return webuiHandlerCached
 }

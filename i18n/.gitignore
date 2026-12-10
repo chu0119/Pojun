@@ -1,0 +1,3 @@
+# The temp file of an atomic catalog save (tools/src/catalog.mjs saveCatalog). A kill in the middle of a save can
+# leave one behind: it is debris, never data to commit. Here, not in the root .gitignore, which upstream owns.
+/catalog.jsonl.*.tmp
