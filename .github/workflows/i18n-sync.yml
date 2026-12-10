@@ -29,7 +29,8 @@ name: i18n-sync
 
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    # Every 30 minutes, at :17 and :47: GitHub delays scheduled runs at the top of the hour and may drop them.
+    - cron: "17,47 * * * *"
   workflow_dispatch: {}
 
 permissions:
