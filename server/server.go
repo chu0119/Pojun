@@ -1421,7 +1421,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 // version 是鉴权的版本查询（更新卡轮询换装完成用）。web_build 是内嵌前端的
 // 内容摘要：同一后端版本重新构建前端时它也会变，更新卡与页面自检都以它为准。
 func (s *Server) version(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"service": "pojun", "version": BuildVersion, "web_build": BuildWeb})
+	writeJSON(w, 200, map[string]any{"service": "pojun", "version": BuildVersion, "web_build": webBuildFor(r)})
 }
 
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,694 @@
+# Upstream sync: every 30 minutes, merge the newest upstream release tag into sync/upstream, translate the new strings,
+# run the gates on the result, and open or refresh the one sync PR.
+#
+# The merged tree contains code upstream controls (Go tests, npm scripts, build.sh). It never runs where a secret or a
+# write token exists, so the work is split in six jobs that hand over a git bundle and small files as artifacts:
+#   secret-scope  no environment, no permissions: fails when either sync secret is also a repository/org secret.
+#   sync     contents: read. Runs only our tools (i18n/tools) and git. I18N_LLM_API_KEY is in the translate step only.
+#            After the merge, workflow-guard.sh refuses (fails the job, nothing pushed or translated) a workflow file
+#            not on i18n/upstream-workflows.txt (read from main) or a change to ours: it would run before review.
+#   gate     contents: read, no secret. Runs the upstream code: Go build/vet/test with PostgreSQL as ci.yml, the web
+#            checks, our tests, the four locale exports, the embedded-dist smoke test and the self-update probe. A red
+#            gate does not fail the job: the PR shows it and is opened as a draft.
+#   publish  the only job with I18N_BOT_TOKEN. Runs git, gh and our report CLI from a checkout of main, never code
+#            from the bundle: a fast-forward push of sync/upstream, then the PR created or edited in place.
+#   conflict the default token with issues: write only: one issue asking a human to merge the tag (a conflict leaves
+#            sync/upstream unchanged, and GitHub refuses a PR with no diff), or to review a refused workflow file.
+#   halt-marker  after every run, the default token with issues: write only: opens the halt issue when translate ran
+#            but nothing was published (scheduled runs then stop until a published run, or a human, closes it). A
+#            configuration refusal of translate (exit 2, before any request) does not count as translate having run.
+# I18N_LLM_API_KEY and I18N_BOT_TOKEN are secrets of the environment `i18n-sync`, whose deployment branches are main
+# only (checked on every run): the pushed sync/upstream carries upstream's workflow files, and a run of those from that
+# branch must not receive them. Only sync and publish declare the environment (secret-scope checks that no repository
+# or organization copy exists, which would reach them).
+# The sync job's outputs record the tip and the sha256 of every hand-over file; publish checks them before it trusts
+# the artifact (the gate may be able to replace it). No Actions cache is used: a cache saved while upstream code runs
+# could reach a release build.
+# Expression values reach the shell only through env. Operator setup: i18n/README.md, "Workflows".
+name: i18n-sync
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: i18n-sync
+  cancel-in-progress: false
+
+env:
+  # The author e-mail lock-human-edits keys on: a catalog change by any other e-mail is a human edit.
+  I18N_BOT_AUTHOR: "pojun-i18n-bot <pojun-i18n-bot@users.noreply.github.com>"
+
+jobs:
+  # A job without an environment sees only repository and organization secrets: neither sync secret may be visible
+  # here. Booleans only; no value is ever printed.
+  secret-scope:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: The sync secrets live only in the environment i18n-sync
+        env:
+          LLM_KEY_VISIBLE: ${{ secrets.I18N_LLM_API_KEY != '' }}
+          BOT_TOKEN_VISIBLE: ${{ secrets.I18N_BOT_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          fail=0
+          case "$LLM_KEY_VISIBLE" in
+            false) ;;
+            true)
+              echo "::error::I18N_LLM_API_KEY is visible to a job without an environment (a repository or organization secret): move it into the environment i18n-sync and delete the repository/organization secret"
+              fail=1
+              ;;
+            *)
+              echo "::error::cannot tell whether I18N_LLM_API_KEY is a repository or organization secret: $(printf '%q' "$LLM_KEY_VISIBLE")"
+              fail=1
+              ;;
+          esac
+          case "$BOT_TOKEN_VISIBLE" in
+            false) ;;
+            true)
+              echo "::error::I18N_BOT_TOKEN is visible to a job without an environment (a repository or organization secret): move it into the environment i18n-sync and delete the repository/organization secret"
+              fail=1
+              ;;
+            *)
+              echo "::error::cannot tell whether I18N_BOT_TOKEN is a repository or organization secret: $(printf '%q' "$BOT_TOKEN_VISIBLE")"
+              fail=1
+              ;;
+          esac
+          if [ "$fail" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Neither sync secret is visible outside the environment i18n-sync."
+
+  sync:
+    needs: secret-scope
+    runs-on: ubuntu-latest
+    environment: i18n-sync # I18N_LLM_API_KEY; deployment branches: main only
+    permissions:
+      contents: read
+      actions: read # the upstream workflows' state and the environment's policy, read with the default token
+      issues: read # the halt issue
+    outputs:
+      status: ${{ steps.sync.outputs.status }}
+      tag: ${{ steps.sync.outputs.tag }}
+      release_changed: ${{ steps.fingerprint.outputs.release_changed }}
+      # What publish must find in the hand-over (job outputs cannot be written by another job).
+      tip: ${{ steps.handover.outputs.tip }}
+      bundle_sha256: ${{ steps.handover.outputs.bundle_sha256 }}
+      catalog_sha256: ${{ steps.handover.outputs.catalog_sha256 }}
+      base_catalog_sha256: ${{ steps.handover.outputs.base_catalog_sha256 }}
+      collect_sha256: ${{ steps.handover.outputs.collect_sha256 }}
+      # true once the translate step ran (whatever its outcome, except its exit-2 configuration refusal, made before any
+      # request): money may have been spent.
+      translate_ran: ${{ steps.translate-ran.outputs.translate_ran }}
+      # 'true' only when translate ran to the end: not stopped by a cap (spend or request), no entry rejected twice (else
+      # a draft).
+      translation_complete: ${{ steps.translate-status.outputs.translation_complete }}
+      # The JSON workflow-guard.sh wrote when it refused the merged tree (set even though the job then failed).
+      workflow_guard: ${{ steps.workflow-guard.outputs.blocked }}
+    steps:
+      # Secrets only as presence booleans here; no value is ever printed. The two cap variables, not the provider ones:
+      # at least one cap must be set (a set one well-formed); which one a profile needs (the spend cap for anthropic and
+      # for compat with prices, the request cap for compat without prices) is the translate CLI's rule, refused there
+      # before any request (exit 2).
+      - name: Preflight
+        env:
+          HAS_I18N_LLM_API_KEY: ${{ secrets.I18N_LLM_API_KEY != '' }}
+          HAS_I18N_BOT_TOKEN: ${{ secrets.I18N_BOT_TOKEN != '' }}
+          I18N_UPSTREAM_URL: ${{ vars.I18N_UPSTREAM_URL }}
+          I18N_MAX_USD_PER_RUN: ${{ vars.I18N_MAX_USD_PER_RUN }}
+          I18N_MAX_REQUESTS_PER_RUN: ${{ vars.I18N_MAX_REQUESTS_PER_RUN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          fail=0
+          if [ "$HAS_I18N_LLM_API_KEY" != "true" ]; then
+            echo "::error::secret I18N_LLM_API_KEY is not set (translate needs it: the API key of the LLM provider)"
+            fail=1
+          fi
+          if [ "$HAS_I18N_BOT_TOKEN" != "true" ]; then
+            echo "::error::secret I18N_BOT_TOKEN is not set (publish pushes sync/upstream and opens the PR with it)"
+            fail=1
+          fi
+          url_re='^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?$'
+          if [ -z "$I18N_UPSTREAM_URL" ]; then
+            echo "::error::repository variable I18N_UPSTREAM_URL is not set (https://github.com/<owner>/<name>.git of the upstream)"
+            fail=1
+          elif ! [[ "$I18N_UPSTREAM_URL" =~ $url_re ]]; then
+            echo "::error::repository variable I18N_UPSTREAM_URL is not https://github.com/<owner>/<name>[.git]: $(printf '%q' "$I18N_UPSTREAM_URL")"
+            fail=1
+          fi
+          if [ -z "$I18N_MAX_USD_PER_RUN" ] && [ -z "$I18N_MAX_REQUESTS_PER_RUN" ]; then
+            echo "::error::neither I18N_MAX_USD_PER_RUN nor I18N_MAX_REQUESTS_PER_RUN is set: set the repository variable I18N_MAX_USD_PER_RUN (required for the Anthropic profile and for compat with prices) or I18N_MAX_REQUESTS_PER_RUN (required for compat without prices, the flat-rate plan)"
+            fail=1
+          fi
+          usd_re='^[0-9]+(\.[0-9]+)?$'
+          if [ -n "$I18N_MAX_USD_PER_RUN" ] && ! [[ "$I18N_MAX_USD_PER_RUN" =~ $usd_re && "$I18N_MAX_USD_PER_RUN" =~ [1-9] ]]; then
+            echo "::error::repository variable I18N_MAX_USD_PER_RUN must be a positive number of US dollars, for example 5"
+            fail=1
+          fi
+          req_re='^[1-9][0-9]*$'
+          if [ -n "$I18N_MAX_REQUESTS_PER_RUN" ] && ! [[ "$I18N_MAX_REQUESTS_PER_RUN" =~ $req_re ]]; then
+            echo "::error::repository variable I18N_MAX_REQUESTS_PER_RUN must be a positive whole number of requests, for example 3"
+            fail=1
+          fi
+          if [ "$fail" -ne 0 ]; then
+            exit 1
+          fi
+          # Upstream's three workflows stay in the tree (every sync brings them back). Enabled, they would run on the push
+          # of sync/upstream and on its PR, with whatever permissions they declare, before review (and release.yml
+          # would race localized-release.yml on every v* tag). Disabled, they do not run, whatever their content.
+          for wf in release.yml ci.yml macos-install-smoke.yml; do
+            if ! state="$(gh api "repos/$REPO/actions/workflows/$wf" --jq .state)"; then
+              echo "::error::could not read the state of $wf (gh api failed)"
+              exit 1
+            fi
+            if [ "$state" != "disabled_manually" ]; then
+              echo "::error::upstream's $wf is $(printf '%q' "$state"), not disabled_manually: it would run on the push of sync/upstream and on the sync PR before review. Disable it (Actions > ${wf%.yml} > ... > Disable workflow; i18n/README.md, Operator guide, step 5), then re-run."
+              exit 1
+            fi
+          done
+          echo "Preflight OK: secrets set, I18N_UPSTREAM_URL valid, a run cap set (I18N_MAX_USD_PER_RUN or I18N_MAX_REQUESTS_PER_RUN), upstream's release.yml, ci.yml and macos-install-smoke.yml disabled. The provider variables are checked when Translate starts, with which cap the profile needs; a mistake there fails the run without halting the schedule."
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the sync CLI refuses shallow clones; the bundle's base is origin/main
+          persist-credentials: false
+      - name: Check the i18n-sync environment admits main only
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: bash i18n/scripts/check-environment.sh
+      # An open i18n-sync-halted issue (see halt-marker) refuses scheduled runs; a manual run is not refused.
+      - name: Refuse a scheduled run while halted
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+        run: bash i18n/scripts/halt-check.sh
+      # --exit-code: 0 = the branch exists, 2 = it does not; anything else is a failure, never "absent".
+      - name: Fetch origin's sync/upstream
+        run: |
+          set -euo pipefail
+          status=0
+          git ls-remote --exit-code --heads origin refs/heads/sync/upstream > /dev/null || status=$?
+          if [ "$status" -eq 0 ]; then
+            git fetch --prune origin '+refs/heads/sync/upstream:refs/remotes/origin/sync/upstream'
+          elif [ "$status" -ne 2 ]; then
+            echo "::error::git ls-remote failed (exit $status)"
+            exit 1
+          fi
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          package-manager-cache: false # v5 caches npm by itself when package.json names a packageManager
+      - name: Install the i18n tools
+        run: npm ci
+        working-directory: i18n/tools
+      # One line of JSON: status noop | ready | conflict (all exit 0). Both values are validated before they become
+      # outputs (a newline in either could forge another output).
+      - name: Sync upstream
+        id: sync
+        working-directory: i18n/tools
+        env:
+          I18N_UPSTREAM_URL: ${{ vars.I18N_UPSTREAM_URL }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/sync.json"
+          node src/cli.mjs sync --repo-dir ../.. --upstream-url "$I18N_UPSTREAM_URL" --bot-author "$I18N_BOT_AUTHOR" > "$out"
+          cat "$out"
+          if [ "$(wc -l < "$out")" -ne 1 ]; then
+            echo "::error::sync must print exactly one line of JSON"
+            exit 1
+          fi
+          if ! status="$(jq -er '.status | strings' "$out")"; then
+            echo "::error::sync printed no JSON object with a string status"
+            exit 1
+          fi
+          case "$status" in
+            noop)
+              tag=""
+              ;;
+            ready | conflict)
+              tag="$(jq -r '.tag | strings' "$out")"
+              tag_re='^v[0-9]+\.[0-9]+\.[0-9]+$'
+              if ! [[ "$tag" =~ $tag_re ]]; then
+                echo "::error::sync reported tag $(printf '%q' "$tag"), not vX.Y.Z"
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::unknown sync status $(printf '%q' "$status")"
+              exit 1
+              ;;
+          esac
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      # From here on the work tree is sync/upstream, and the steps below run its i18n/tools with the API key. The merge
+      # must not have changed them (a tracked file there, even under the git-ignored node_modules, would be upstream
+      # code): they must be main's.
+      - name: Refuse a branch that changes the i18n tools
+        if: steps.sync.outputs.status == 'ready'
+        run: |
+          set -euo pipefail
+          branch="$(git symbolic-ref --short HEAD)"
+          if [ "$branch" != "sync/upstream" ]; then
+            echo "::error::the sync CLI left $branch checked out, not sync/upstream"
+            exit 1
+          fi
+          if ! git diff --quiet refs/remotes/origin/main HEAD -- i18n/tools i18n/scripts; then
+            echo "::error::sync/upstream changes i18n/tools or i18n/scripts relative to main; the next steps would run them with the API key. Make tool changes on main."
+            git diff --stat refs/remotes/origin/main HEAD -- i18n/tools i18n/scripts
+            exit 1
+          fi
+      # Fails the job when a workflow file is not on the allowlist (main's) or ours changed: such a file would run on the
+      # push of sync/upstream or its PR before review. Its output tells the conflict job what to put in the issue.
+      - name: Refuse unreviewed workflow files
+        id: workflow-guard
+        if: steps.sync.outputs.status == 'ready'
+        run: bash i18n/scripts/workflow-guard.sh
+      # The same identity as the sync CLI's commits, so lock-human-edits sees them as the bot's.
+      - name: Commit as the bot
+        if: steps.sync.outputs.status == 'ready'
+        run: |
+          set -euo pipefail
+          name="${I18N_BOT_AUTHOR% <*}"
+          email="${I18N_BOT_AUTHOR##*<}"
+          email="${email%>}"
+          git config user.name "$name"
+          git config user.email "$email"
+      - name: Apply the release patches
+        if: steps.sync.outputs.status == 'ready'
+        working-directory: i18n/tools
+        run: |
+          set -euo pipefail
+          node src/cli.mjs apply-patches --root ../.. --repo "$GITHUB_REPOSITORY"
+          node src/cli.mjs verify-refs --root ../..
+          cd ../..
+          # Exactly the files i18n/tools/patches/index.mjs patches; nothing else may ride along.
+          if ! git diff --quiet -- install.sh build.sh docker-compose.yml .env.example README.md hosttools/hosttools.go; then
+            git add -- install.sh build.sh docker-compose.yml .env.example README.md hosttools/hosttools.go
+            git -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q -m "i18n: apply release patches"
+          fi
+      # A change to upstream's release.yml does not stop the run (the translations are kept): the PR gets the label
+      # release-workflow-changed and a failed gate entry, so it is a draft until a human re-reviews localized-release.yml.
+      - name: Fingerprint upstream's release.yml
+        id: fingerprint
+        if: steps.sync.outputs.status == 'ready'
+        run: |
+          set -euo pipefail
+          if sha256sum -c --status i18n/upstream-release-yml.sha256; then
+            echo "release_changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::.github/workflows/release.yml no longer matches i18n/upstream-release-yml.sha256: review localized-release.yml; the PR will be a draft labeled release-workflow-changed"
+            echo "release_changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Lock human-edited catalog rows
+        if: steps.sync.outputs.status == 'ready'
+        working-directory: i18n/tools
+        run: node src/cli.mjs lock-human-edits --repo-dir ../.. --base origin/main --branch sync/upstream --bot-author "$I18N_BOT_AUTHOR"
+      # An empty scan is a defect, not a success.
+      - name: Collect the source strings
+        if: steps.sync.outputs.status == 'ready'
+        working-directory: i18n/tools
+        run: |
+          set -euo pipefail
+          node src/cli.mjs collect --root ../../web/src --out "$RUNNER_TEMP/collect.json" | tee "$RUNNER_TEMP/collect.log"
+          files="$(sed -n 's/^files scanned: \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/collect.log" | head -n 1)"
+          candidates="$(jq '.candidates | length' "$RUNNER_TEMP/collect.json")"
+          if [ "${files:-0}" -lt 1 ] || [ "$candidates" -lt 1 ]; then
+            echo "::error::collect found ${files:-0} file(s) and $candidates candidate(s) under web/src"
+            exit 1
+          fi
+      # The only step with the API key, and with the provider settings (an unset variable or secret arrives as '',
+      # which the CLI reads as unset; it validates them all). The base URL and the model are environment secrets, so
+      # this public repository's logs mask them (a variable is printed in plain text). A failure fails the job before
+      # the catalog is committed (the CLI writes the file even then, but nothing hands it over). Exit 2 is the CLI's
+      # configuration refusal, made before any request (cli.mjs): it is recorded as usage_error, so "translate ran" is
+      # not, and no halt issue opens.
+      - name: Translate
+        id: translate
+        if: steps.sync.outputs.status == 'ready'
+        working-directory: i18n/tools
+        env:
+          I18N_LLM_API_KEY: ${{ secrets.I18N_LLM_API_KEY }}
+          I18N_LLM_PROFILE: ${{ vars.I18N_LLM_PROFILE }}
+          I18N_LLM_BASE_URL: ${{ secrets.I18N_LLM_BASE_URL }}
+          I18N_MODEL: ${{ secrets.I18N_MODEL }}
+          I18N_PRICE_INPUT_PER_MTOK: ${{ vars.I18N_PRICE_INPUT_PER_MTOK }}
+          I18N_PRICE_OUTPUT_PER_MTOK: ${{ vars.I18N_PRICE_OUTPUT_PER_MTOK }}
+          I18N_MAX_USD_PER_RUN: ${{ vars.I18N_MAX_USD_PER_RUN }}
+          I18N_MAX_REQUESTS_PER_RUN: ${{ vars.I18N_MAX_REQUESTS_PER_RUN }}
+        run: |
+          set +e
+          node src/cli.mjs translate --collect "$RUNNER_TEMP/collect.json" --catalog ../catalog.jsonl --glossary ../glossary.yml --status-file "$RUNNER_TEMP/translate-status.json"
+          rc=$?
+          if [ "$rc" -eq 2 ]; then
+            echo "usage_error=true" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$rc"
+      # Written by our translate CLI (main's). Anything but {"complete": true} is incomplete: the PR becomes a draft.
+      - name: Record whether the translation is complete
+        id: translate-status
+        if: steps.sync.outputs.status == 'ready'
+        run: |
+          complete=false
+          if jq -e '.complete == true' "$RUNNER_TEMP/translate-status.json" > /dev/null 2>&1; then
+            complete=true
+          else
+            echo "::warning::the translation is not complete (spend or request cap reached, entries rejected twice, or no status): the PR will be a draft"
+          fi
+          echo "translation_complete=$complete" >> "$GITHUB_OUTPUT"
+      - name: Commit the catalog
+        if: steps.sync.outputs.status == 'ready'
+        env:
+          TAG: ${{ steps.sync.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! git diff --quiet -- i18n/catalog.jsonl; then
+            git add -- i18n/catalog.jsonl
+            git -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q -m "i18n: translate upstream $TAG"
+          fi
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            echo "::error::tracked files changed outside the catalog; refusing to hand over an incomplete branch"
+            git status --short --untracked-files=no
+            exit 1
+          fi
+      # The commits origin/main does not have, plus the data the report needs; their tip and sha256 become outputs.
+      - name: Hand over
+        id: handover
+        if: steps.sync.outputs.status == 'ready'
+        env:
+          TAG: ${{ steps.sync.outputs.tag }}
+          RELEASE_CHANGED: ${{ steps.fingerprint.outputs.release_changed }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/handover"
+          mkdir -p "$out"
+          git bundle create "$out/sync.bundle" origin/main..sync/upstream
+          git bundle verify "$out/sync.bundle"
+          cp "$RUNNER_TEMP/collect.json" "$out/collect.json"
+          git show sync/upstream:i18n/catalog.jsonl > "$out/catalog.jsonl"
+          git show origin/main:i18n/catalog.jsonl > "$out/base-catalog.jsonl"
+          jq -n --arg tag "$TAG" --argjson release_changed "$RELEASE_CHANGED" \
+            '{status: "ready", tag: $tag, release_changed: $release_changed}' > "$out/sync-result.json"
+          {
+            echo "tip=$(git rev-parse --verify 'refs/heads/sync/upstream^{commit}')"
+            echo "bundle_sha256=$(sha256sum -- "$out/sync.bundle" | cut -d' ' -f1)"
+            echo "catalog_sha256=$(sha256sum -- "$out/catalog.jsonl" | cut -d' ' -f1)"
+            echo "base_catalog_sha256=$(sha256sum -- "$out/base-catalog.jsonl" | cut -d' ' -f1)"
+            echo "collect_sha256=$(sha256sum -- "$out/collect.json" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.sync.outputs.status == 'ready'
+        with:
+          name: i18n-sync-handover
+          path: ${{ runner.temp }}/handover
+          retention-days: 3
+          if-no-files-found: error
+      # Whatever failed afterwards: translate ran, so money may have been spent (halt-marker reads this). Not after a
+      # configuration refusal (exit 2, nothing requested): the run is red, the log names the variable, no halt issue.
+      - name: Record that translate ran
+        id: translate-ran
+        if: always() && steps.translate.outcome != 'skipped' && steps.translate.outputs.usage_error != 'true'
+        run: echo "translate_ran=true" >> "$GITHUB_OUTPUT"
+
+  gate:
+    needs: sync
+    if: needs.sync.outputs.status == 'ready'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: pojun
+          POSTGRES_PASSWORD: pojuntest
+          POSTGRES_DB: pojun_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pojun"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      POJUN_PG_DSN: postgres://pojun:pojuntest@localhost:5432/pojun_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the bundle's prerequisite is origin/main
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: i18n-sync-handover
+          path: ${{ runner.temp }}/handover
+      - name: Check out sync/upstream from the bundle
+        env:
+          TAG: ${{ needs.sync.outputs.tag }}
+        run: |
+          set -euo pipefail
+          tag_re='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          if ! [[ "$TAG" =~ $tag_re ]]; then
+            echo "::error::tag $(printf '%q' "$TAG") is not vX.Y.Z"
+            exit 1
+          fi
+          bundle="$RUNNER_TEMP/handover/sync.bundle"
+          git bundle verify "$bundle"
+          git fetch -q "$bundle" 'sync/upstream:refs/heads/sync/upstream'
+          git checkout -q sync/upstream
+          if [ "$(cat i18n/UPSTREAM)" != "$TAG" ]; then
+            echo "::error::i18n/UPSTREAM on the handed-over branch is not $TAG"
+            exit 1
+          fi
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          package-manager-cache: false # v5 caches npm by itself when package.json names a packageManager
+      # The gates: each has an id and continue-on-error, so every one runs and its outcome is recorded below.
+      - name: Download Go modules (retry transient proxy errors)
+        id: go-mod
+        continue-on-error: true
+        run: |
+          for i in 1 2 3 4; do
+            if go mod download; then exit 0; fi
+            echo "go mod download failed (attempt $i), retrying in $((i * 10))s..."
+            sleep $((i * 10))
+          done
+          go mod download
+      - name: Go build
+        id: go-build
+        continue-on-error: true
+        run: go build ./...
+      - name: Go vet
+        id: go-vet
+        continue-on-error: true
+        run: go vet ./...
+      - name: Go test (PostgreSQL)
+        id: go-test
+        continue-on-error: true
+        run: go test -p 1 ./... -count=1
+      - name: Web npm ci
+        id: web-npm-ci
+        continue-on-error: true
+        run: npm ci
+        working-directory: web
+      - name: Web type check
+        id: web-tsc
+        continue-on-error: true
+        run: npx tsc --noEmit
+        working-directory: web
+      - name: Web unit tests
+        id: web-test
+        continue-on-error: true
+        run: npm test
+        working-directory: web
+      - name: i18n tools tests
+        id: i18n-test
+        continue-on-error: true
+        run: npm ci && npm test
+        working-directory: i18n/tools
+      - name: Build the locale exports
+        id: build-locales
+        continue-on-error: true
+        working-directory: i18n/tools
+        run: node src/cli.mjs build-locales --web ../../web --out ../../server/webui/dist --locales zh,en,ja,ko
+      - name: Embedded locale dist smoke test
+        id: embedui-smoke
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          go test -tags embedui ./server/ -run TestWebuiEmbeddedDistSmoke -count=1 -v | tee "$RUNNER_TEMP/smoke.log"
+          grep -q -- '--- PASS: TestWebuiEmbeddedDistSmoke' "$RUNNER_TEMP/smoke.log"
+      - name: Prove POJUN_UPDATE_REPO reaches the binary (probe build)
+        id: probe
+        continue-on-error: true
+        env:
+          PROBE: ci-probe/${{ github.run_id }}-${{ github.run_attempt }}
+          POJUN_BUILD_VERSION: ${{ needs.sync.outputs.tag }}
+          POJUN_SKIP_FRONTEND: "1"
+          POJUN_SKIP_NPM_CI: "1"
+          POJUN_COMPRESS: "0"
+          POJUN_PACKAGE: "0"
+        run: bash i18n/scripts/probe-selfupdate.sh "$RUNNER_TEMP/probe"
+      - name: Record the gate results
+        if: always()
+        env:
+          OUTCOME_GO_MOD: ${{ steps.go-mod.outcome }}
+          OUTCOME_GO_BUILD: ${{ steps.go-build.outcome }}
+          OUTCOME_GO_VET: ${{ steps.go-vet.outcome }}
+          OUTCOME_GO_TEST: ${{ steps.go-test.outcome }}
+          OUTCOME_WEB_NPM_CI: ${{ steps.web-npm-ci.outcome }}
+          OUTCOME_WEB_TSC: ${{ steps.web-tsc.outcome }}
+          OUTCOME_WEB_TEST: ${{ steps.web-test.outcome }}
+          OUTCOME_I18N_TEST: ${{ steps.i18n-test.outcome }}
+          OUTCOME_BUILD_LOCALES: ${{ steps.build-locales.outcome }}
+          OUTCOME_EMBEDUI_SMOKE: ${{ steps.embedui-smoke.outcome }}
+          OUTCOME_PROBE: ${{ steps.probe.outcome }}
+          RELEASE_CHANGED: ${{ needs.sync.outputs.release_changed }}
+        run: bash i18n/scripts/gate-record.sh "$RUNNER_TEMP/gate" server/webui/dist
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: i18n-sync-gate
+          path: ${{ runner.temp }}/gate
+          retention-days: 3
+          if-no-files-found: error
+
+  # Runs whatever the gate's result: a red or failed gate is recorded in gate.json (skipped gates count as not ok) and
+  # makes the PR a draft; a missing gate.json fails this job. Not after a human cancelled the run.
+  publish:
+    needs: [sync, gate]
+    if: ${{ !cancelled() && needs.sync.result == 'success' && needs.sync.outputs.status == 'ready' }}
+    runs-on: ubuntu-latest
+    environment: i18n-sync # I18N_BOT_TOKEN; deployment branches: main only
+    permissions:
+      contents: read # the push and the PR use I18N_BOT_TOKEN, which carries its own rights
+    steps:
+      # The trusted checkout: our report CLI and pr-publish.sh come from main, never from the bundle.
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0 # the bundle's prerequisite is origin/main
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          package-manager-cache: false # v5 caches npm by itself when package.json names a packageManager
+      - name: Install the i18n tools
+        run: npm ci
+        working-directory: i18n/tools
+      - uses: actions/download-artifact@v4
+        with:
+          name: i18n-sync-handover
+          path: ${{ runner.temp }}/handover
+      - uses: actions/download-artifact@v4
+        with:
+          name: i18n-sync-gate
+          path: ${{ runner.temp }}/gate
+      # Into a ref only: main stays checked out.
+      - name: Fetch sync/upstream from the bundle
+        id: bundle
+        env:
+          TAG: ${{ needs.sync.outputs.tag }}
+        run: |
+          set -euo pipefail
+          tag_re='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          if ! [[ "$TAG" =~ $tag_re ]]; then
+            echo "::error::tag $(printf '%q' "$TAG") is not vX.Y.Z"
+            exit 1
+          fi
+          if [ ! -s "$RUNNER_TEMP/gate/gate.json" ] || [ ! -s "$RUNNER_TEMP/gate/size-delta.txt" ]; then
+            echo "::error::the gate results (gate.json, size-delta.txt) are missing: refusing to publish without them"
+            exit 1
+          fi
+          bundle="$RUNNER_TEMP/handover/sync.bundle"
+          git bundle verify "$bundle"
+          git fetch -q "$bundle" 'sync/upstream:refs/heads/sync/upstream'
+          tip="$(git rev-parse --verify 'refs/heads/sync/upstream^{commit}')"
+          echo "tip=$tip" >> "$GITHUB_OUTPUT"
+          echo "sync/upstream from the bundle: $tip"
+      - name: Verify the hand-over against the sync job's record
+        env:
+          EXPECTED_TIP: ${{ needs.sync.outputs.tip }}
+          EXPECTED_BUNDLE_SHA256: ${{ needs.sync.outputs.bundle_sha256 }}
+          EXPECTED_CATALOG_SHA256: ${{ needs.sync.outputs.catalog_sha256 }}
+          EXPECTED_BASE_CATALOG_SHA256: ${{ needs.sync.outputs.base_catalog_sha256 }}
+          EXPECTED_COLLECT_SHA256: ${{ needs.sync.outputs.collect_sha256 }}
+        run: bash i18n/scripts/verify-handover.sh "$RUNNER_TEMP/handover"
+      # The catalog and collect files are data from the sync job; the code is main's.
+      - name: Write the PR body
+        working-directory: i18n/tools
+        env:
+          TAG: ${{ needs.sync.outputs.tag }}
+          TRANSLATION_COMPLETE: ${{ needs.sync.outputs.translation_complete }}
+        run: node src/cli.mjs report --tag "$TAG" --catalog "$RUNNER_TEMP/handover/catalog.jsonl" --base-catalog "$RUNNER_TEMP/handover/base-catalog.jsonl" --collect "$RUNNER_TEMP/handover/collect.json" --out "$RUNNER_TEMP/pr-body.md" --gate-file "$RUNNER_TEMP/gate/gate.json" --size-delta "$(cat "$RUNNER_TEMP/gate/size-delta.txt")" --translation-complete "${TRANSLATION_COMPLETE:-false}"
+      - name: Push sync/upstream and open or refresh the PR
+        env:
+          GH_TOKEN: ${{ secrets.I18N_BOT_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.sync.outputs.tag }}
+          TIP: ${{ steps.bundle.outputs.tip }}
+          RELEASE_CHANGED: ${{ needs.sync.outputs.release_changed }}
+          BODY_FILE: ${{ runner.temp }}/pr-body.md
+          GATE_FILE: ${{ runner.temp }}/gate/gate.json
+          TRANSLATE_RAN: ${{ needs.sync.outputs.translate_ran }}
+          TRANSLATION_COMPLETE: ${{ needs.sync.outputs.translation_complete }}
+        run: bash i18n/scripts/pr-publish.sh
+
+  # A merge conflict (sync succeeded with status conflict), or a merged tree the workflow guard refused (sync failed,
+  # its output set).
+  conflict:
+    needs: sync
+    if: ${{ !cancelled() && (needs.sync.outputs.status == 'conflict' || needs.sync.outputs.workflow_guard != '') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write # the manual-merge issue; nothing else
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Open or refresh the manual-merge issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.sync.outputs.tag }}
+          REASON: ${{ needs.sync.outputs.workflow_guard != '' && 'workflow-change' || 'merge-conflict' }}
+          BLOCKED: ${{ needs.sync.outputs.workflow_guard }}
+        run: bash i18n/scripts/conflict-issue.sh "$REASON"
+
+  # After every run: a run that translated but did not publish would be paid for again by the next one, so it opens
+  # (or refreshes) the one halt issue that halt-check.sh refuses scheduled runs on; a published run closes it. A
+  # configuration refusal of translate (exit 2, nothing requested) leaves translate_ran unset: no issue.
+  halt-marker:
+    needs: [sync, gate, publish]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write # the halt issue and its label; nothing else
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Open, refresh or close the halt issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.sync.outputs.tag }}
+          TRANSLATE_RAN: ${{ needs.sync.outputs.translate_ran }}
+          SYNC_RESULT: ${{ needs.sync.result }}
+          GATE_RESULT: ${{ needs.gate.result }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash i18n/scripts/halt-marker.sh

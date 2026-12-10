@@ -1,0 +1,368 @@
+# Localized release: replaces upstream's release.yml (disabled in this repository; its sha256 is pinned in
+# i18n/upstream-release-yml.sha256 so a change to it is reviewed here). Differences from release.yml:
+#   - a guard job: the pushed tag must be vX.Y.Z, equal i18n/UPSTREAM at the tagged commit, and be on main;
+#   - the frontend is the four locale exports (zh, en, ja, ko) built by i18n/tools build-locales;
+#   - binaries self-update from this repository (POJUN_UPDATE_REPO), proven by a probe build on linux/amd64, and the
+#     embedded per-locale dist is smoke-tested before the build;
+#   - release notes, install command and image name come from github.repository (image: ghcr.io/<owner>/pojun-english).
+# Expression values reach the shell only through env. Repository code never runs with a write token: every job is
+# contents: read except `release` (contents: write, creates the Release) and `docker` (packages: write, pushes the
+# image), and no checkout persists its credentials. No Actions cache is restored or saved (Go, npm, docker): the
+# i18n-sync gate runs upstream code on main's cache scope, so a cache is not trusted to build a release.
+name: localized-release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  # (0) An arbitrary v* tag must not ship: only the one i18n-release.yml pushes for a merged sync.
+  guard:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # origin/main, for the ancestry check
+          persist-credentials: false
+      - name: Tag must equal i18n/UPSTREAM on main
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag $(printf '%q' "$TAG") is not vX.Y.Z: refusing to release"
+            exit 1
+          fi
+          if [ ! -f i18n/UPSTREAM ]; then
+            echo "::error::i18n/UPSTREAM is missing at the tagged commit"
+            exit 1
+          fi
+          upstream="$(cat i18n/UPSTREAM)"
+          if [ "$upstream" != "$TAG" ]; then
+            echo "::error::tag $TAG does not equal i18n/UPSTREAM ($(printf '%q' "$upstream")) at the tagged commit"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::the tagged commit is not on main (an unreviewed sync branch must not ship)"
+            exit 1
+          fi
+          echo "Tag $TAG equals i18n/UPSTREAM on main."
+
+  # (1) The four locale exports, once; every binary embeds the same per-locale dist.
+  frontend:
+    needs: guard
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - run: npm ci
+        working-directory: web
+      - run: npm ci
+        working-directory: i18n/tools
+      # From the repository root; --out must never be web/ or inside it (build-locales refuses that).
+      - name: Build the locale exports
+        run: node i18n/tools/src/cli.mjs build-locales --web web --out server/webui/dist --locales zh,en,ja,ko
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: server/webui/dist
+
+  # (2) Cross-compiled binaries with the embedded frontend, zipped.
+  binaries:
+    needs: frontend
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26"
+          cache: false # setup-go caches by default
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: server/webui/dist
+      # As in ci.yml: retry transient module proxy errors.
+      - name: Download Go modules (retry transient proxy errors)
+        run: |
+          for i in 1 2 3 4; do
+            if go mod download; then exit 0; fi
+            echo "go mod download failed (attempt $i), retrying in $((i * 10))s..."
+            sleep $((i * 10))
+          done
+          go mod download
+      # The real per-locale dist, through the real embed: every locale served, with its own build identity.
+      - name: Embedded locale dist smoke test
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: |
+          set -euo pipefail
+          go test -tags embedui ./server/ -run TestWebuiEmbeddedDistSmoke -count=1 -v | tee "$RUNNER_TEMP/smoke.log"
+          grep -q -- '--- PASS: TestWebuiEmbeddedDistSmoke' "$RUNNER_TEMP/smoke.log"
+      - name: Build and package with build.sh
+        env:
+          POJUN_TARGET_OS: ${{ matrix.goos }}
+          POJUN_TARGET_ARCH: ${{ matrix.goarch }}
+          POJUN_BUILD_VERSION: ${{ github.ref_name }}
+          POJUN_UPDATE_REPO: ${{ github.repository }}
+          POJUN_SKIP_FRONTEND: "1"
+          POJUN_SKIP_NPM_CI: "1"
+          # UPX self-extracting ELF crashes under some kernels, hypervisors and security policies; rely on the Go
+          # linker and zip compression instead, as upstream does.
+          POJUN_COMPRESS: "0"
+          POJUN_PACKAGE: "1"
+          POJUN_PACKAGE_DIR: dist
+        run: |
+          ./build.sh --target "${POJUN_TARGET_OS}/${POJUN_TARGET_ARCH}"
+      # The mini-program unpacker: upstream publishes darwin/windows only, so the Linux build is a release asset that
+      # install.sh and hosttools download from this repository's release (MIT, LICENSE shipped alongside).
+      - name: Build KillWxapkg (linux only)
+        if: matrix.goos == 'linux'
+        env:
+          TARGET_ARCH: ${{ matrix.goarch }}
+        run: |
+          git clone --depth 1 --branch v2.4.1 https://github.com/Ackites/KillWxapkg /tmp/killwxapkg
+          cd /tmp/killwxapkg
+          CGO_ENABLED=0 GOOS=linux GOARCH="$TARGET_ARCH" \
+            go build -trimpath -ldflags="-s -w" \
+            -o "$GITHUB_WORKSPACE/dist/killwxapkg_linux_$TARGET_ARCH" .
+          cp LICENSE "$GITHUB_WORKSPACE/dist/KillWxapkg-LICENSE"
+      - name: Smoke test Linux amd64 binary
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: dist/pojun-linux-amd64/pojun -h
+      # build.sh builds with -trimpath, so `go version -m` does not show -ldflags. Instead: a second build with a value
+      # only this run uses, into a directory outside dist/ (dist/ is what ships); that value must be in the probe binary
+      # and must not be in the real one.
+      - name: Prove POJUN_UPDATE_REPO reaches the binary (probe build)
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        env:
+          PROBE: ci-probe/${{ github.run_id }}-${{ github.run_attempt }}
+          POJUN_BUILD_VERSION: ${{ github.ref_name }}
+          POJUN_SKIP_FRONTEND: "1"
+          POJUN_SKIP_NPM_CI: "1"
+          POJUN_COMPRESS: "0"
+          POJUN_PACKAGE: "0"
+        run: |
+          set -euo pipefail
+          POJUN_UPDATE_REPO="$PROBE" POJUN_OUTPUT_DIR="$RUNNER_TEMP/probe" ./build.sh --target linux/amd64
+          hits="$(grep -a -c -F -- "$PROBE" "$RUNNER_TEMP/probe/pojun-linux-amd64/pojun" || true)"
+          if [ "${hits:-0}" -lt 1 ]; then
+            echo "::error::POJUN_UPDATE_REPO did not reach the probe binary: build.sh is not patched (apply-patches)?"
+            exit 1
+          fi
+          if [ ! -f dist/pojun-linux-amd64/pojun ]; then
+            echo "::error::the release binary dist/pojun-linux-amd64/pojun is missing"
+            exit 1
+          fi
+          if grep -a -q -F -- "$PROBE" dist/pojun-linux-amd64/pojun; then
+            echo "::error::the release binary carries the probe value"
+            exit 1
+          fi
+          echo "POJUN_UPDATE_REPO reaches the binary ($hits hit(s)); the release binary is not the probe."
+      # darwin binaries cannot run on ubuntu: check the Mach-O format.
+      - name: Verify darwin binary format
+        if: startsWith(matrix.goos, 'darwin')
+        env:
+          TARGET_OS: ${{ matrix.goos }}
+          TARGET_ARCH: ${{ matrix.goarch }}
+        run: |
+          file "dist/pojun-$TARGET_OS-$TARGET_ARCH/pojun"
+          file "dist/pojun-$TARGET_OS-$TARGET_ARCH/pojun" | grep -q "Mach-O"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: "dist/*.zip"
+      - if: matrix.goos == 'linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wxapkg-tool-linux-${{ matrix.goarch }}
+          path: |
+            dist/killwxapkg_linux_${{ matrix.goarch }}
+            dist/KillWxapkg-LICENSE
+      # Raw Linux binaries for the docker job (no rebuild inside the image).
+      - if: matrix.goos == 'linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-linux-${{ matrix.goarch }}
+          path: |
+            dist/pojun-linux-${{ matrix.goarch }}/pojun
+            dist/pojun-linux-${{ matrix.goarch }}/pojun-hostd
+
+  # (3) All zips -> GitHub Release.
+  release:
+    needs: binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the GitHub Release
+    steps:
+      # install.sh comes from the repository, so this job checks out too.
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pkg-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wxapkg-tool-linux-*
+          merge-multiple: true
+          path: dist
+      - name: Generate checksums
+        working-directory: dist
+        run: sha256sum -- *.zip killwxapkg_linux_* KillWxapkg-LICENSE > SHA256SUMS
+      # install.sh is a release asset: `curl -fsSL .../releases/latest/download/install.sh | sudo bash` fetches it.
+      - name: Stage install.sh
+        run: cp install.sh dist/install.sh
+      # Notes = install guide + this version's CHANGELOG section (fails if the section is missing, as upstream).
+      - name: Build release notes (install guide + CHANGELOG section)
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          OWNER_LC="$(printf '%s' "${REPO%%/*}" | tr '[:upper:]' '[:lower:]')"
+          # This version's whole CHANGELOG.md section (from "## [VER]" to the next "## "). index() is a literal prefix
+          # match: awk's ~ would read "[1.2.3]" as a character class. Extracted before the notes are written, so the
+          # ::error:: line reaches the log instead of the notes file.
+          FOUND=$(awk -v ver="## [$VER]" '
+            index($0, ver) == 1 { flag = 1; next }
+            flag && /^## / { exit }
+            flag { print }
+          ' CHANGELOG.md)
+          if [ -z "$FOUND" ]; then
+            echo "::error::CHANGELOG.md has no ## [$VER] section: refusing to publish a release with empty notes"
+            exit 1
+          fi
+          {
+            echo "## Download and install"
+            echo ""
+            echo "**Linux / macOS** (amd64 + arm64, one command):"
+            echo ""
+            echo '```bash'
+            echo "curl -fsSL https://github.com/$REPO/releases/latest/download/install.sh | sudo bash"
+            echo '```'
+            echo ""
+            echo "**Windows**: use Docker Desktop (WSL2 backend), see the README."
+            echo "**Upgrade**: use the in-app one-click update, or replace in place with this page's zip for your platform and SHA256SUMS."
+            echo "**Image**: \`ghcr.io/$OWNER_LC/pojun-english:$GITHUB_REF_NAME\` (amd64/arm64)."
+            echo ""
+            echo "## Changes in this release"
+            echo ""
+            printf '%s\n' "$FOUND"
+            echo ""
+            echo "---"
+            echo ""
+            echo "Full history: [CHANGELOG.md](https://github.com/$REPO/blob/main/CHANGELOG.md)."
+          } > "$RUNNER_TEMP/release-notes.md"
+          head -30 "$RUNNER_TEMP/release-notes.md"
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/SHA256SUMS
+            dist/install.sh
+            dist/killwxapkg_linux_*
+            dist/KillWxapkg-LICENSE
+          body_path: ${{ runner.temp }}/release-notes.md
+
+  # (4) Multi-arch image from the Linux binaries above. Always to GHCR (ghcr.io/<owner>/pojun-english, with the
+  #     built-in token); also to <Docker Hub user>/pojun-english when DOCKERHUB_USERNAME / DOCKERHUB_TOKEN are set.
+  docker-cred-check:
+    needs: guard
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      ok: ${{ steps.check.outputs.ok }}
+    steps:
+      - id: check
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::DOCKERHUB_USERNAME / DOCKERHUB_TOKEN not set: skipping Docker Hub (GHCR is unaffected)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  docker:
+    needs: [binaries, docker-cred-check]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push the image to GHCR
+    steps:
+      - uses: actions/checkout@v5 # Dockerfile and skills/
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-linux-amd64
+          path: dist/amd64
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-linux-arm64
+          path: dist/arm64
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@v3
+        if: needs.docker-cred-check.outputs.ok == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      # GHCR image paths must be lower-case; the owner may not be.
+      - name: Image names (owner lower-cased)
+        id: images
+        env:
+          OWNER: ${{ github.repository_owner }}
+          DOCKERHUB_OK: ${{ needs.docker-cred-check.outputs.ok }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          owner_lc="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          imgs="ghcr.io/${owner_lc}/pojun-english"
+          if [ "$DOCKERHUB_OK" = "true" ] && [ -n "$DOCKERHUB_USERNAME" ]; then
+            imgs="$imgs,${DOCKERHUB_USERNAME}/pojun-english"
+          fi
+          echo "images=$imgs" >> "$GITHUB_OUTPUT"
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ${{ steps.images.outputs.images }}
+          tags: |
+            type=ref,event=tag
+            type=raw,value=latest
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

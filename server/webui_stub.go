@@ -20,7 +20,7 @@ import (
 // without re-embedding. Both gates are required; never set them in production.
 func (s *Server) webuiHandler() http.Handler {
 	if dir := os.Getenv("POJUN_WEBUI_DIST_DIR"); dir != "" && os.Getenv("POJUN_DEV") == "1" {
-		return newWebuiHandler(os.DirFS(dir))
+		return newWebuiLocaleHandler(os.DirFS(dir))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "前端未内嵌到此二进制（开发用 next dev；发布用 -tags embedui 构建）", http.StatusNotFound)

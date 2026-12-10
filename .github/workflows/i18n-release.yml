@@ -1,0 +1,105 @@
+# A merged sync PR changes i18n/UPSTREAM on main: tag that commit with the same vX.Y.Z, which starts
+# localized-release.yml. The tag is pushed with I18N_BOT_TOKEN because a tag pushed with the default token does not
+# trigger other workflows. This job runs git (and reads files) only, never repository code.
+#
+# The checkout needs no secret and persists nothing; the bot token is required only once the push is known to be a
+# release, right before the tag is pushed with it (as an auth header in the environment). So a push that is not a
+# release, such as merging the localization branch before the operator set the token, stays green.
+#
+# Only a version CHANGE is released. The push that introduces i18n/UPSTREAM (merging the localization branch) is not:
+# the first localized release is the first sync PR that changes it. A commit whose build.sh lacks the apply-patches
+# edits is refused before tagging, because its release would fail at the probe and burn the version.
+name: i18n-release
+
+on:
+  push:
+    branches: [main]
+    paths: [i18n/UPSTREAM]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: i18n-release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    environment: i18n-sync # I18N_BOT_TOKEN is a secret of this environment (deployment branches: main only)
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the pushed-over commit (github.event.before) must be present
+          persist-credentials: false # the push below gets I18N_BOT_TOKEN itself
+      - name: Tag the localized release
+        env:
+          SHA: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
+          I18N_BOT_TOKEN: ${{ secrets.I18N_BOT_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="$(cat i18n/UPSTREAM)"
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::i18n/UPSTREAM is not a vX.Y.Z tag: $(printf '%q' "$tag")"
+            exit 1
+          fi
+
+          # Release only a version change.
+          if [[ "$BEFORE" =~ ^0+$ ]]; then
+            echo "::notice::no previous commit (new branch): not a release."
+            exit 0
+          fi
+          if ! git cat-file -e "$BEFORE^{commit}" 2> /dev/null; then
+            echo "::error::the previous commit $BEFORE is not in the clone"
+            exit 1
+          fi
+          if ! git cat-file -e "$BEFORE:i18n/UPSTREAM" 2> /dev/null; then
+            echo "::notice::this push introduces i18n/UPSTREAM ($tag): not a release; the first sync that changes it is."
+            exit 0
+          fi
+          old="$(git cat-file blob "$BEFORE:i18n/UPSTREAM")"
+          old="${old#"${old%%[![:space:]]*}"}"
+          old="${old%"${old##*[![:space:]]}"}"
+          if [ "$old" = "$tag" ]; then
+            echo "::notice::i18n/UPSTREAM is still $tag: nothing to release."
+            exit 0
+          fi
+          if ! [[ "$old" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::i18n/UPSTREAM before this push is not a vX.Y.Z tag: $(printf '%q' "$old")"
+            exit 1
+          fi
+          newest="$(printf '%s\n%s\n' "${old#v}" "${tag#v}" | sort -V | tail -n 1)"
+          if [ "$newest" != "${tag#v}" ]; then
+            echo "::error::i18n/UPSTREAM went from $old to $tag: not newer, refusing to release"
+            exit 1
+          fi
+
+          if ! grep -q 'selfupdate.Repo=' build.sh; then
+            echo "::error::apply-patches has not been applied to this commit; refusing to burn the version $tag"
+            exit 1
+          fi
+
+          # A release: from here on the bot token is needed, as an auth header in the environment (never in argv).
+          if [ -z "${I18N_BOT_TOKEN:-}" ]; then
+            echo "::error::secret I18N_BOT_TOKEN is not set: a tag pushed with the default token would not start the release"
+            exit 1
+          fi
+          header="$(printf 'x-access-token:%s' "$I18N_BOT_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$header"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $header"
+
+          # --exit-code: 0 = the tag exists, 2 = it does not; anything else is a failure, never "absent".
+          status=0
+          git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null || status=$?
+          if [ "$status" -eq 0 ]; then
+            echo "Tag $tag already exists on origin: nothing to do."
+            exit 0
+          elif [ "$status" -ne 2 ]; then
+            echo "::error::git ls-remote failed (exit $status)"
+            exit 1
+          fi
+          git -c user.name=pojun-i18n-bot -c user.email=pojun-i18n-bot@users.noreply.github.com \
+            tag -a "$tag" "$SHA" -m "$tag: localized release of upstream $tag"
+          git push origin "refs/tags/$tag:refs/tags/$tag"
+          echo "Pushed annotated tag $tag at $SHA."
