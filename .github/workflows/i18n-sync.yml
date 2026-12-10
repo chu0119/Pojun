@@ -506,7 +506,8 @@ jobs:
       - name: Web type check
         id: web-tsc
         continue-on-error: true
-        run: npx tsc --noEmit
+        # tsc needs the git-ignored next-env.d.ts (image imports such as @/assets/logo.png); a fresh checkout has none.
+        run: npx next typegen && npx tsc --noEmit
         working-directory: web
       - name: Web unit tests
         id: web-test

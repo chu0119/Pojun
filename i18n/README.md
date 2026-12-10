@@ -167,7 +167,7 @@ node src/cli.mjs report --tag v0.4.131 --catalog ../catalog.jsonl --base-catalog
     - It hands over a `git bundle` of `origin/main..sync/upstream` with `collect.json`, both catalogs and `sync-result.json`, as the artifact `i18n-sync-handover` (kept 3 days). Its outputs record the branch tip and the sha256 of the bundle, both catalogs and `collect.json`.
   - **`gate`** (`contents: read`, no secret) checks the bundle out and runs the upstream code:
     - `go build`, `go vet` and `go test -p 1` with `ci.yml`'s PostgreSQL service;
-    - in `web/`: `npm ci`, `tsc --noEmit` and `npm test`;
+    - in `web/`: `npm ci`, `tsc --noEmit` (after `next typegen`, which writes the git-ignored `next-env.d.ts` it needs) and `npm test`;
     - this directory's tests;
     - `build-locales` for zh,en,ja,ko into `server/webui/dist`;
     - the embedded-dist smoke test, and the self-update probe (`scripts/probe-selfupdate.sh`: two `build.sh` builds, so a broken embed or an unpatched `build.sh` shows on the PR instead of after a version is burned).
@@ -352,7 +352,7 @@ An older tag, or a fetch that fails because `sync/upstream` does not exist, mean
   - Otherwise, re-run the failed `publish` job (same limits as above). It creates the PR, and `halt-marker` (which re-runs with it) closes the issue.
   - If that re-run is not possible, a manual run does not help: the branch already carries the tag, so it is a noop. Open the PR by hand (`gh pr create --base main --head sync/upstream --title "i18n: sync upstream <tag>"`), then close the issue. You are its author, so you cannot approve it yourself (step 4). Its body has no gate record: read the halted run's `gate` job before merging. The run for the next upstream release finds this PR and rewrites its body.
 
-Do not delete `sync/upstream` to force a fresh start while it carries commits that are not on `main`, such as a reviewer's commits. Deleting it is safe right after its PR was merged ([Merging a sync PR](#merging-a-sync-pr)).
+Do not delete `sync/upstream` to force a fresh start while it carries a reviewer's commits: they would be lost. Upstream's commits and the bot's are made again by the next run, which translates again (one more run under the caps). Deleting it is safe right after its PR was merged ([Merging a sync PR](#merging-a-sync-pr)).
 
 Re-running all jobs of a halted scheduled run is expected to be refused again. This is not verified: it depends on a re-run keeping the event `schedule`.
 
@@ -382,6 +382,7 @@ The PR `i18n: sync upstream <tag>` is the only way upstream code reaches `main`.
 
   `i18n/scripts/` and `i18n/tools/` must not appear (the sync job refuses such a branch, but a later push to it would not be checked). Under `.github/workflows/`, only names on `i18n/upstream-workflows.txt` may appear, and that list itself must not. The sync job refuses anything else before it pushes, but a later push to the branch is not checked. A change to `i18n-sync.yml`, `i18n-release.yml`, `localized-release.yml` or `i18n-ci.yml` does not belong in a sync PR.
 - **Read the gate list** at the top of the PR body. Every entry must be ok. When one is not, the body opens with the banner "gate failed — do not merge" and the PR stays a draft.
+- **When a gate fails because of the pipeline itself** (a gate step or a test in this directory is wrong, not upstream's code), fix it on `main` through its own PR. A manual run does not re-check the open sync PR: `sync/upstream` already carries the tag, so it is a noop. Once the fix is on `main`, check that `git log origin/main..origin/sync/upstream --format='%an <%ae>'` lists only upstream's authors and the bot. Then delete `sync/upstream`, which closes the sync PR, and start a manual run: it starts again from `main`, translates again, runs the fixed gate and opens a new PR.
 - **Read the fingerprint result:** the gate entry `upstream release.yml unchanged`, and the label `release-workflow-changed`. The entry not ok, or the label present, means upstream changed `release.yml`: compare the change with `localized-release.yml`, then update `i18n/upstream-release-yml.sha256` (see [Workflows](#workflows)).
 - **Read the untranslated list.** Those keys still render Chinese in the release. A draft PR whose banner says the translation is incomplete stopped at the spend cap or the request cap, or had entries rejected twice.
 
