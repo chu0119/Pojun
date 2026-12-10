@@ -1886,7 +1886,9 @@ exit "\${FAKE_NODE_CODE:-0}"
       ["go vet ./...", "go-vet", (s) => s.run === "go vet ./..."],
       ["go test -p 1 ./... (PostgreSQL)", "go-test", (s) => s.run === "go test -p 1 ./... -count=1"],
       ["web npm ci", "web-npm-ci", (s) => s["working-directory"] === "web" && s.run === "npm ci"],
-      ["web tsc --noEmit", "web-tsc", (s) => s["working-directory"] === "web" && s.run === "npx tsc --noEmit"],
+      // typegen first: tsc needs the git-ignored next-env.d.ts (image imports such as @/assets/logo.png), which only
+      // `next build` or `next typegen` writes; a fresh checkout has none.
+      ["web tsc --noEmit", "web-tsc", (s) => s["working-directory"] === "web" && s.run === "npx next typegen && npx tsc --noEmit"],
       ["web npm test", "web-test", (s) => s["working-directory"] === "web" && s.run === "npm test"],
       ["i18n tools npm test", "i18n-test", (s) => tools(s) && s.run === "npm ci && npm test"],
       ["build-locales zh,en,ja,ko", "build-locales", (s) => /build-locales/.test(s.run ?? "")],

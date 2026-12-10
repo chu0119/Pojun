@@ -9,8 +9,11 @@ import { DISPLAY_ONLY } from "../src/extract/display-only.mjs";
 
 // The reviewed list against the REAL web/src (the vendored upstream tree this branch carries). These are the checks a
 // sync PR must keep green: an entry that no longer matches the real scan is a void entry, and a void entry is a
-// display label that went back to Chinese in the en/ja/ko builds. The absolute numbers below are the numbers of that
-// tree (upstream v0.4.130 plus the two localization files): when a sync changes them, update them knowingly.
+// display label that went back to Chinese in the en/ja/ko builds. The same test runs on main and, in the sync gate, on
+// main merged with a newer upstream release, so every number here must hold on both trees. The candidate totals change
+// with almost every release, so they are only compared with each other (exactly 18 more with the list). The
+// compared-value counts (30, 12) and their three files are still absolute: they change only when upstream starts or
+// stops comparing one of these strings; a sync that does fails here until the test is made to hold on both trees.
 
 const WEB_SRC = fileURLToPath(new URL("../../../web/src", import.meta.url));
 
@@ -54,8 +57,7 @@ describe("DISPLAY_ONLY on the real web/src (Task 22)", () => {
   });
 
   test("candidates grow by exactly 18, every one a prop, in the entries' files, with the entry's text", () => {
-    assert.equal(without.candidates.length, 4497);
-    assert.equal(withList.candidates.length, 4515);
+    assert.equal(withList.candidates.length, without.candidates.length + 18);
     const had = new Set(without.candidates.map((c) => `${c.file}:${c.start}`));
     const added = withList.candidates.filter((c) => !had.has(`${c.file}:${c.start}`));
     assert.deepEqual(
