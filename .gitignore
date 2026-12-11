@@ -63,3 +63,6 @@ peers/
 .v2c/
 .video_agent/
 agent/http/untrusted/
+
+# SDD worktrees (superpowers subagent-driven-development scratch workspaces)
+.worktrees/
