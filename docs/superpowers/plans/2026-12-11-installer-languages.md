@@ -49,7 +49,9 @@ In `key.test.mjs`, add a `describe("protectedTokens: shell flags and env assignm
 assert.deepEqual(protectedTokens("未知参数: $arg（用 --help 查看帮助）"), ["--help"]);
 assert.deepEqual(
   protectedTokens("容器/WSL 环境（无 systemd）请用 --mode=docker；确要在无 systemd 机器跑，见 docs/部署手册.md 手工章节。"),
-  ["--mode=docker", "docs/部署手册.md"],
+  ["--mode=docker"],
+  // NOT "docs/部署手册.md": PATH_RUN is `[A-Za-z0-9_.~@%+/-]+`, deliberately ASCII-only (see its comment in
+  // key.mjs) — a CJK filename never matched the existing path rule, before or after this task. Out of scope here.
 );
 assert.deepEqual(protectedTokens("例: sudo POJUN_MEM_MAX=24G POJUN_CPU_QUOTA=600% ./install.sh --mode=binary"), [
   "POJUN_MEM_MAX=24G",
@@ -61,7 +63,9 @@ assert.deepEqual(protectedTokens("非交互，全部用默认值"), []); // no f
 assert.deepEqual(protectedTokens("支持 -y 和 --yes"), ["-y", "--yes"]);
 ```
 
-(`docs/部署手册.md` and `./install.sh` already pass today via the existing path rule — these two assertions pin that nothing regresses, not new behavior.)
+(`./install.sh` already passes today via the existing path rule — that assertion pins that nothing regresses, not new behavior. `docs/部署手册.md` is deliberately absent from the expected list, for the reason noted inline above.)
+
+This task also touches one pre-existing fixture: `test/key.test.mjs`'s `"a span never crosses a line break"` test asserts `protectedTokens("运行 \`nmap\n-sV\` 扫描")` returns `[]`. That test's intent (per its own title) is that no code-span match crosses the newline — it is not, and was never meant to be, a claim that this text has no protectable content of any kind; the old `[]` was only ever correct because, before this task, no other rule existed that could match anything in it. Once the FLAG regex exists, `-sV` (preceded by a newline, which is not `\w` or `-`, so the lookbehind does not exclude it) is a real, in-scope match — nmap's `-sV` genuinely is a flag. Update that one assertion to `["-sV"]`; leave the test's other two assertions and the FLAG regex itself untouched — do not add a `\n` exclusion to the lookbehind, which the brief does not ask for and which would weaken the regex for no stated reason.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
