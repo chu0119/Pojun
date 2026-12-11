@@ -108,7 +108,7 @@ describe("protectedTokens: code spans", () => {
   });
 
   test("a span never crosses a line break (a stray backtick must not swallow the next line)", () => {
-    assert.deepEqual(protectedTokens("运行 `nmap\n-sV` 扫描"), []);
+    assert.deepEqual(protectedTokens("运行 `nmap\n-sV` 扫描"), ["-sV"]);
     assert.deepEqual(protectedTokens("一个 ` 孤立\n`ok`"), ["`ok`"]);
   });
 });
@@ -145,6 +145,33 @@ describe("protectedTokens: file paths", () => {
   test("not paths: a single rooted segment, a rooted all-digit path", () => {
     assert.deepEqual(protectedTokens("路由 /api"), []);
     assert.deepEqual(protectedTokens("格式 /12/04"), []);
+  });
+});
+
+describe("protectedTokens: shell flags and env assignments", () => {
+  test("inline CLI flags inside Chinese text", () => {
+    assert.deepEqual(protectedTokens("未知参数: $arg（用 --help 查看帮助）"), ["--help"]);
+    assert.deepEqual(protectedTokens("支持 -y 和 --yes"), ["-y", "--yes"]);
+  });
+
+  test("flag with a value, next to a path", () => {
+    assert.deepEqual(
+      protectedTokens("容器/WSL 环境（无 systemd）请用 --mode=docker；确要在无 systemd 机器跑，见 docs/部署手册.md 手工章节。"),
+      ["--mode=docker"],
+    );
+  });
+
+  test("env-var assignments and flags on one line", () => {
+    assert.deepEqual(protectedTokens("例: sudo POJUN_MEM_MAX=24G POJUN_CPU_QUOTA=600% ./install.sh --mode=binary"), [
+      "POJUN_MEM_MAX=24G",
+      "POJUN_CPU_QUOTA=600%",
+      "./install.sh",
+      "--mode=binary",
+    ]);
+  });
+
+  test("no flag present: nothing to protect", () => {
+    assert.deepEqual(protectedTokens("非交互，全部用默认值"), []);
   });
 });
 

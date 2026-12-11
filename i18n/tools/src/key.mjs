@@ -53,6 +53,8 @@ const CODE_SPAN = /`[^`\n]+`/g;
 const CWE = /\bCWE-\d+\b/g;
 const MITRE = /\bT\d{4}(?:\.\d{3})?\b/g;
 const PRODUCT = /\b(?:POJUN|Pojun)\b/g;
+const FLAG = /(?<![\w-])-{1,2}[A-Za-z][\w-]*(?:=[A-Za-z0-9._:/%-]+)?/g;
+const ENV_ASSIGN = /\b[A-Z][A-Z0-9_]{2,}=[A-Za-z0-9._:/%-]+/g;
 
 // URL characters are printable ASCII minus whitespace, ) " ' ` < >. ASCII-only is deliberate: Chinese
 // text is routinely glued to a URL without a space ("访问https://a.com查看"), and every CJK character
@@ -112,6 +114,8 @@ export function protectedTokens(text) {
     ...candidates(CWE, text),
     ...candidates(MITRE, text),
     ...candidates(PRODUCT, text),
+    ...candidates(FLAG, text),
+    ...candidates(ENV_ASSIGN, text),
   ].sort((a, b) => a.index - b.index || b.text.length - a.text.length);
 
   const tokens = [];
