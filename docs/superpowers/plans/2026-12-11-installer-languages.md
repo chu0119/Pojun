@@ -104,8 +104,8 @@ git commit -m "i18n: protect inline CLI flags and env-var assignments in protect
   /** @typedef {{key:string, file:string, line:number, position:"shell-call"|"shell-heredoc", quote:"double"|"single"|"heredoc",
    *   printfFormat:boolean, start:number, end:number, args:string[], context:string}} ShellCandidate */
   /** @typedef {{file:string, line:number, text:string, reason:"shell-file-output"|"shell-unsupported"}} ShellSkipped */
-  /** @param {string} file @param {string} source @returns {{candidates: ShellCandidate[], skipped: ShellSkipped[]}} */
-  export function collectShellFile(file, source) { ... }
+  /** @param {string} file @param {string} source @param {{requireHan?: boolean}} [opts] @returns {{candidates: ShellCandidate[], skipped: ShellSkipped[]}} */
+  export function collectShellFile(file, source, opts) { ... }
   ```
   `start`/`end` are UTF-16 offsets into `source` (same convention as `collect.mjs`'s `Candidate`), spanning exactly the text that becomes the key (placeholders included, surrounding quotes/heredoc markers/flag-column padding excluded). `args[i]` is the exact original source substring for `{i}` in `key`, in order of first appearance. Both arrays are in source order.
 
@@ -116,7 +116,7 @@ git commit -m "i18n: protect inline CLI flags and env-var assignments in protect
    - If the line, after its leading whitespace, starts with an option flag or an ALL-CAPS env-var assignment followed by two or more spaces (`--mode=binary|docker   ...`, `POJUN_MEM_HIGH=16G   ...`), the unit's span is the description **after** that padding only; the flag/variable token, its leading whitespace and the padding up to the description are excluded from `start`/`end` entirely (left untouched by any later rewrite, with zero extra code — confirm this with Step-4's byte-identical-column test).
    - Otherwise (a section label, a wrapped continuation line, an example line) the whole line, minus leading whitespace, is the unit.
    - A heredoc whose output is redirected to a file (the real example: the `docker-compose.yml` heredoc) is never scanned for units: every Han-containing line inside it is a skip, reason `shell-file-output`.
-3. **Key construction.** Scan the unit's raw text left to right for, in this priority: `\$\{[A-Za-z_][A-Za-z0-9_]*\}` or `\$[A-Za-z_][A-Za-z0-9_]*` (a real shell expansion); `\$\([^$`]*\)` or `` `[^$`]*` `` (one-level command substitution, no nested `$(`/backtick — if the text contains a `$(`/backtick that this cannot confidently delimit, do not guess: skip the whole unit as `shell-unsupported`); `\\\$` (escaped dollar, double-quote or heredoc context only); `\\` followed by `` ` ``, `"`, or `\` (double-quote escapes); when `printfFormat`, additionally `\\n`, `\\t`, and a printf conversion (`%%?-?\d*s`, `%d`, etc. — a bare `%%` is itself literal and is not a placeholder). Each match becomes the next `{i}` in the key (`i` = count of placeholders found so far, duplicates get their own index) and its exact matched source text becomes `args[i]`. Everything else is literal key text.
+3. **Key construction.** Scan the unit's raw text left to right for, in this priority: `\$\{[A-Za-z_][A-Za-z0-9_]*\}` or `\$[A-Za-z_][A-Za-z0-9_]*` (a real shell expansion); `\$\([^$`]*\)` or `` `[^$`]*` `` (one-level command substitution, no nested `$(`/backtick — if the text contains a `$(`/backtick that this cannot confidently delimit, do not guess: skip the whole unit as `shell-unsupported`); `\\\$` (escaped dollar, double-quote or heredoc context only); `\\` followed by `` ` ``, `"`, or `\` (double-quote escapes); when `printfFormat`, additionally `\\n`, `\\t`, and a printf conversion (`%%?-?\d*s`, `%d`, etc. — a bare `%%` is itself literal and is not a placeholder). Each match becomes the next `{i}` in the key (`i` = count of placeholders found so far, duplicates get their own index) and its exact matched source text becomes `args[i]`. Everything else is literal key text. **Per the spec's "Keys" rule — "a unit with no Han character left in its key is not a candidate" — a unit matched by 1 or 2 whose key, after this substitution, contains no Han character (e.g. `die "$msg"`, with no literal Chinese at the call site at all — placeholder substitution only ever replaces `$`/`` ` ``/escape/`%` syntax, never Han text, so this can only happen when the unit had no Han in its source to begin with) is not emitted as a candidate, and — since it has no Han in its source — is also not a skip under rule 5 below; it is simply not reported, exactly like any other call site in the file whose text is already fully non-Chinese.** `collectShellFile` also accepts an optional `{ requireHan }` option, default `true`; when a caller passes `{ requireHan: false }`, every unit matched by 1 or 2 is returned as a candidate regardless of Han content (used only by Task 4's rebuild self-check below, never by the normal `collect` pipeline, to check structural correspondence between the zh source and an already-translated, Han-free copy).
 4. **Context.** The trimmed text of the source line containing `start` (same as `collect.mjs`'s `locate()`).
 5. **Skips.** Every Han-containing, non-comment line not covered by 1 or 2 above is one skip entry per line, reason `shell-unsupported`, unless it is inside a file-redirected heredoc (reason `shell-file-output`).
 
@@ -163,6 +163,13 @@ assert.deepEqual(collectShellFile("install.sh", 'echo "写入配置" > "$LOG"').
 // unsupported: a $() this extractor will not guess at
 assert.deepEqual(collectShellFile("install.sh", 'die "出错: $(cmd 失败原因)"').candidates, []);
 // (its skip reason is shell-unsupported)
+
+// no Han anywhere in the call site's source (only a variable): not a candidate, and — since it has no Han — not a
+// skip either, per the spec's "a unit with no Han character left in its key is not a candidate"; it is simply
+// invisible to collectShellFile, like any other all-ASCII call site in the file
+assert.deepEqual(collectShellFile("install.sh", 'die "$msg"'), { candidates: [], skipped: [] });
+// requireHan:false (Task 4's rebuild self-check only) reports it as a candidate instead, key "{0}", args: ["$msg"]
+assert.deepEqual(collectShellFile("install.sh", 'die "$msg"', { requireHan: false }).candidates.length, 1);
 ```
 
 Write exact expected offsets by counting characters in the literal fixture strings above (do not guess; compute them).
@@ -192,6 +199,11 @@ test("every Han character outside a comment is covered by exactly one candidate 
 });
 test("the docker-compose.yml heredoc's Chinese lines are reported as shell-file-output, not candidates", () => { ... });
 test("collectShellFile does not throw on the real file", () => { ... }); // (implied by the above, but explicit)
+test("no real candidate's key is free of Han characters", () => {
+  // every candidate.key from the real install.sh contains at least one Han character — the complement of the
+  // completeness test above, pinning the "no Han left -> not a candidate" rule against real content, not just
+  // the synthetic `die "$msg"` fixture.
+});
 test("every heredoc flag-column candidate's surrounding flag+padding text is untouched: rebuilding install.sh by replacing each candidate's span with itself reproduces the file byte-for-byte", () => {
   // this is the Review Focus check for column alignment, proven here rather than deferred to Task 4
 });
@@ -343,7 +355,7 @@ Expected: FAIL (nothing exists yet)
 3. For `en`/`ja`/`ko`: `const { candidates } = collectShellFile("install.sh", installSh); const emit = shellEmitter(locale, catalog, { glossary }); const copy = rewriteFile(installSh, candidates, emit);`
 4. **Self-checks, each throwing (failing the whole build) on violation:**
    - `bash -n` (via `execFile`) on each of the four copies.
-   - Re-running `collectShellFile` on each non-zh copy finds the same number of candidates, in the same order, at the same `position`/`quote`/`printfFormat` as the zh extraction (only `key`/`args` may differ) — proves no escaping mistake shifted or merged spans.
+   - Re-running `collectShellFile(file, translatedSource, { requireHan: false })` on each non-zh copy finds the same number of candidates, in the same order, at the same `position`/`quote`/`printfFormat` as `collectShellFile(file, zhSource)` on the original (only `key`/`args` may differ, since the translated text has no Han left for the default Han-gate to recognize) — proves no escaping mistake shifted or merged spans.
    - The zh copy equals `installSh` byte-for-byte.
 5. Pack: chooser source, then each copy as `COPY_ZH=$(cat <<'POJUN_I18N_ZH'\n...\nPOJUN_I18N_ZH\n)` (one heredoc variable per language). The delimiter is deterministic, not random — fixed per language (`POJUN_I18N_ZH`/`EN`/`JA`/`KO`) — so the same catalog always builds byte-identical output. Before emitting a copy, check it contains no line equal to its delimiter; on the rare collision, throw (fail the build) rather than silently picking a new delimiter, since a silently-chosen one could not be reproduced by re-running the build. The chooser's invocation is the last line.
 6. Write the packed text to `out`. Return the per-language tally and the output's byte length.
