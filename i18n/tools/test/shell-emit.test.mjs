@@ -57,6 +57,14 @@ describe("printf format", () => {
     const c = cand("进度：{0}", { quote: "single", printfFormat: true, args: ["$p"] });
     assert.equal(emitOne(c, "progress: {0} (50% done)").text, "progress: $p (50%% done)");
   });
+
+  test("a translation that keeps the key's own %% is not doubled again: the output is still %% (install.sh:819 shape)", () => {
+    // The extractor leaves a literal %% in the key, so a translator may copy it verbatim or write a single %.
+    // Both forms must come out as one printf-level %%, never %%%%.
+    const c = cand("进度 50%% 完成", { quote: "single", printfFormat: true });
+    assert.equal(emitOne(c, "50%% done").text, "50%% done");
+    assert.equal(emitOne(c, "50% done").text, "50%% done");
+  });
 });
 
 describe("unusable translations stay Chinese and are tallied", () => {

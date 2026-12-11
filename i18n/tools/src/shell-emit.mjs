@@ -51,12 +51,13 @@ function splice(c, t) {
 
 /**
  * A static part of the translation, escaped for the literal it sits in: `\`, `` ` ``, `"` and `$` in double quotes;
- * `\`, `` ` `` and `$` in a heredoc; `'` in single quotes. A printf format also doubles every `%`.
+ * `\`, `` ` `` and `$` in a heredoc; `'` in single quotes. A printf format also collapses each run of `%` to `%%`,
+ * so a translation that keeps the key's own `%%` is not doubled again.
  */
 function escapeStatic(text, quote, printfFormat) {
   let out;
   if (quote === "single") out = text.replace(/'/g, `'\\''`);
   else if (quote === "double") out = text.replace(/[\\`"$]/g, "\\$&");
   else out = text.replace(/[\\`$]/g, "\\$&");
-  return printfFormat ? out.replace(/%/g, "%%") : out;
+  return printfFormat ? out.replace(/%+/g, "%%") : out;
 }
