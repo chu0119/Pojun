@@ -30,7 +30,11 @@ const VAR_PART = /\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*/.source;
 const CMDSUB_PART = /\$\([^$`]*\)|`[^$`]*`/.source;
 const ESC_DOLLAR_PART = /\\\$/.source;
 const ESC_CHAR_PART = /\\[`"\\]/.source;
-const PRINTF_PART = /\\n|\\t|%-?\d*[A-Za-z]/.source;
+// `%%` is matched here (ahead of the conversion alternative) only so a literal `%%` pair is always consumed as
+// one atomic unit — never leaving its second `%` free to pair with a following letter as a spurious conversion.
+// It is deliberately excluded from makeCandidate's replace callback (never pushed as a placeholder arg): per
+// printf semantics, a bare `%%` is itself literal and is not a placeholder.
+const PRINTF_PART = /\\n|\\t|%%|%-?\d*[A-Za-z]/.source;
 
 /** @param {"double"|"single"|"heredoc"} quote @param {boolean} printfFormat */
 function buildPlaceholderRegex(quote, printfFormat) {
@@ -207,7 +211,7 @@ export function collectShellFile(file, source, opts = {}) {
     if (hasUnsupportedSubstitution(rawText)) return "unsupported";
     const args = [];
     const re = buildPlaceholderRegex(quote, printfFormat);
-    const key = rawText.replace(re, (m) => `{${args.push(m) - 1}}`).normalize("NFC");
+    const key = rawText.replace(re, (m) => (m === "%%" ? m : `{${args.push(m) - 1}}`)).normalize("NFC");
     if (!requireHan || HAN.test(key)) {
       const { line, context } = locate(start);
       candidates.push({ key, file, line, position, quote, printfFormat, start, end, args, context });

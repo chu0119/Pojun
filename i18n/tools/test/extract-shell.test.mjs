@@ -114,6 +114,26 @@ test("unsupported: a $() with Han inside it is never guessed at", () => {
   assert.equal(r.skipped[0].reason, "shell-unsupported");
 });
 
+test("printf %% immediately followed by a letter: the %% pair is consumed atomically as literal text, never a placeholder, and the following letter is untouched", () => {
+  // printf semantics: %% is itself an atomic literal (one output `%`), never the start of a conversion — so
+  // whatever follows it (even a letter that would otherwise look like `%d`) is plain text. The buggy regex used
+  // to let the SECOND `%` pair with the following "d" as a spurious conversion placeholder, leaving the first
+  // `%` as untouched literal text ahead of it — i.e. it mis-split "%%d" as literal "%" + placeholder "%d".
+  const r = collectShellFile("install.sh", 'printf "中文%%d之后\\n"');
+  assert.equal(r.skipped.length, 0);
+  assert.equal(r.candidates.length, 1);
+  assert.equal(r.candidates[0].key, "中文%%d之后{0}");
+  assert.deepEqual(r.candidates[0].args, ["\\n"]);
+});
+
+test("printf %% with no following letter (real install.sh:819 shape): still no spurious placeholder", () => {
+  const r = collectShellFile("install.sh", "printf 'POJUN_CPU_QUOTA 格式非法（示例 6 或 600%%）\\n'");
+  assert.equal(r.skipped.length, 0);
+  assert.equal(r.candidates.length, 1);
+  assert.equal(r.candidates[0].key, "POJUN_CPU_QUOTA 格式非法（示例 6 或 600%%）{0}");
+  assert.deepEqual(r.candidates[0].args, ["\\n"]);
+});
+
 test("no Han anywhere in the call site: invisible, not even a skip; requireHan:false reports it", () => {
   assert.deepEqual(collectShellFile("install.sh", 'die "$msg"'), { candidates: [], skipped: [] });
   const r = collectShellFile("install.sh", 'die "$msg"', { requireHan: false });
