@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { LOCALES, buildLocales } from "./build-locales.mjs";
 import { buildInstaller } from "./build-installer.mjs";
 import { collectProject } from "./extract/collect.mjs";
+import { collectShellFile } from "./extract/shell.mjs";
 import { formatSummary, summarize } from "./extract/census.mjs";
 import { loadCatalog, saveCatalog } from "./catalog.mjs";
 import { loadGlossary } from "./glossary.mjs";
@@ -35,8 +36,9 @@ class UsageError extends Error {}
  */
 const COMMANDS = {
   collect: {
-    usage: "collect --root <dir> --out <file>",
+    usage: "collect --root <dir> --out <file> [--install-sh <file>]",
     required: ["root", "out"],
+    optional: ["install-sh"],
     run: collect,
   },
   translate: {
@@ -100,15 +102,27 @@ const REF_PREFIX = "web/src/";
 /**
  * Scan a source tree, write `{candidates, skipped}` as JSON, print the census and what the display-only list did (the
  * count of applied entries and void ones, then one line per void entry; collect.json does not carry them).
+ * With --install-sh, also scan that file for shell-sourced strings (collectShellFile) and merge its candidates/
+ * skipped in; they carry file: "install.sh" (repository-root-relative), never the web tree's relative paths.
  */
-async function collect({ root, out }) {
+async function collect({ root, out, "install-sh": installerPath }) {
   const { candidates, skipped, files, overrides } = await collectProject(resolve(root));
+  let allCandidates = candidates;
+  let allSkipped = skipped;
+  let installer;
+  if (installerPath !== undefined) {
+    const source = await readFile(resolve(installerPath), "utf8");
+    installer = collectShellFile("install.sh", source);
+    allCandidates = [...candidates, ...installer.candidates];
+    allSkipped = [...skipped, ...installer.skipped];
+  }
   await mkdir(dirname(resolve(out)), { recursive: true });
-  await writeFile(out, `${JSON.stringify({ candidates, skipped }, null, 2)}\n`);
+  await writeFile(out, `${JSON.stringify({ candidates: allCandidates, skipped: allSkipped }, null, 2)}\n`);
   console.log(`files scanned: ${files.length}`);
   console.log(formatSummary(summarize({ candidates, skipped })));
   console.log(`display-only overrides: ${overrides.applied} applied, ${overrides.voided.length} void`);
   for (const v of overrides.voided) console.log(`  void: ${v.file} ${v.text} (${v.reason})`);
+  if (installerPath !== undefined) console.log(`installer: ${installer.candidates.length} candidate(s), ${installer.skipped.length} skipped`);
   console.log(`wrote ${out}`);
 }
 
@@ -297,7 +311,10 @@ async function translate(flags) {
   const glossary = await loadGlossary(resolve(flags.glossary ?? DEFAULT_GLOSSARY));
   const catalog = await loadCatalog(catalogPath);
   const release = (await readFile(UPSTREAM, "utf8")).trim();
-  const common = { catalog, candidates: collected.candidates, release, refPrefix: REF_PREFIX, langs };
+  const INSTALLER_FILE = "install.sh"; // collectShellFile's fixed file value (cli.mjs collect()); the one path that must
+  // never get REF_PREFIX, since it is already repository-root-relative.
+  const candidates = collected.candidates.map((c) => (c.file === INSTALLER_FILE ? c : { ...c, file: REF_PREFIX + c.file }));
+  const common = { catalog, candidates, release, langs };
 
   if (dryRun) {
     const plan = registerAndPlan(common); // in memory only: the catalog file is not written

@@ -223,6 +223,40 @@ describe("translate: a real run whose request fails", () => {
     assert.equal(r.code, 1);
     assert.equal(JSON.parse(await readFile(status, "utf8")).complete, false);
   });
+
+  test("a collected candidate with file 'install.sh' registers a catalog row with refs ['install.sh'], not ['web/src/install.sh']", async () => {
+    const own = join(dir, "catalog-installer-refs.jsonl");
+    await writeFile(own, "");
+    const installerCollect = join(dir, "collect-installer-refs.json");
+    const candidate = (key, file, line, context) => ({ key, file, line, position: "jsx-text", start: 0, end: 1, args: [], context });
+    await writeFile(
+      installerCollect,
+      JSON.stringify({
+        candidates: [
+          candidate("保存草稿", "a.tsx", 3, "<b>保存草稿</b>"),
+          candidate("安装脚本标题", "install.sh", 1, 'die "安装脚本标题"'),
+        ],
+        skipped: [],
+      }),
+    );
+    const release = await UPSTREAM_RELEASE();
+    const r = await cli(["translate", "--collect", installerCollect, "--catalog", own, "--glossary", glossaryPath, "--langs", "en"], {
+      I18N_LLM_API_KEY: FAKE_KEY,
+      I18N_MAX_USD_PER_RUN: "5",
+    });
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /^error: translation aborted: LLM API request failed \(anthropic\)/);
+    // The web candidate's ref is web/src/-prefixed, as before; the installer candidate's ref is left alone, since
+    // it is already repository-root-relative.
+    assert.equal(
+      await readFile(own, "utf8"),
+      [
+        `{"k":"保存草稿","locked":false,"refs":["web/src/a.tsx"],"since":"${release}"}`,
+        `{"k":"安装脚本标题","locked":false,"refs":["install.sh"],"since":"${release}"}`,
+        "",
+      ].join("\n"),
+    );
+  });
 });
 
 const ownArgs = (catalog) => ["translate", "--collect", collectJson, "--catalog", catalog, "--glossary", glossaryPath];
