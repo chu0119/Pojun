@@ -141,3 +141,15 @@ test("no Han anywhere in the call site: invisible, not even a skip; requireHan:f
   assert.equal(r.candidates[0].key, "{0}");
   assert.deepEqual(r.candidates[0].args, ["$msg"]);
 });
+
+test("no Han anywhere in a heredoc body line: invisible, not even a skip; requireHan:false reports it", () => {
+  // Task 4's rebuild self-check re-extracts a *translated* copy with requireHan:false to find the same units a
+  // translation leaves with no Han left. The heredoc body scan used to gate on Han before even reaching that
+  // option (always skipping a non-Han line, requireHan or not) — this pins the fix.
+  const script = "cat <<EOF\n$msg\nEOF\n";
+  assert.deepEqual(collectShellFile("install.sh", script), { candidates: [], skipped: [] });
+  const r = collectShellFile("install.sh", script, { requireHan: false });
+  assert.equal(r.candidates.length, 1);
+  assert.equal(r.candidates[0].key, "{0}");
+  assert.deepEqual(r.candidates[0].args, ["$msg"]);
+});

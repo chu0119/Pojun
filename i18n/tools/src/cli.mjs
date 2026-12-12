@@ -5,6 +5,7 @@ import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LOCALES, buildLocales } from "./build-locales.mjs";
+import { buildInstaller } from "./build-installer.mjs";
 import { collectProject } from "./extract/collect.mjs";
 import { formatSummary, summarize } from "./extract/census.mjs";
 import { loadCatalog, saveCatalog } from "./catalog.mjs";
@@ -52,6 +53,12 @@ const COMMANDS = {
     optional: ["catalog", "glossary"],
     boolean: ["keep-work"],
     run: buildLocalesCommand,
+  },
+  "build-installer": {
+    usage: "build-installer --install-sh <file> --out <file> [--catalog <file>] [--glossary <file>]",
+    required: ["install-sh", "out"],
+    optional: ["catalog", "glossary"],
+    run: buildInstallerCommand,
   },
   "apply-patches": {
     usage: "apply-patches --root <dir> --repo <owner/name>",
@@ -355,6 +362,24 @@ async function buildLocalesCommand(flags) {
     console.log(`${locale}: ${what}; files rewritten ${files}; output ${outDir}`);
   }
   if (keepWork) console.log(`work dir kept: ${result.workDir}`);
+}
+
+/**
+ * Build the packed, language-selecting install.sh (see build-installer.mjs) and print the per-language rewrite
+ * tally and the output's size. --catalog / --glossary default like build-locales.
+ */
+async function buildInstallerCommand(flags) {
+  const catalogPath = await existingFile("catalog", resolve(flags.catalog ?? DEFAULT_CATALOG));
+  const glossaryPath = await existingFile("glossary", resolve(flags.glossary ?? DEFAULT_GLOSSARY));
+  const out = resolve(flags.out);
+  const { tally, bytes } = await buildInstaller({ installSh: resolve(flags["install-sh"]), out, catalogPath, glossaryPath });
+  for (const [lang, t] of Object.entries(tally)) {
+    const unrewritten = Object.entries(t.unrewritten)
+      .map(([reason, n]) => `${reason} ${n}`)
+      .join(", ");
+    console.log(`${lang}: rewritten ${t.rewritten}, glossaryDeviations ${t.glossaryDeviations}; unrewritten: ${unrewritten}`);
+  }
+  console.log(`wrote ${out} (${bytes} bytes)`);
 }
 
 /**

@@ -229,7 +229,7 @@ export function collectShellFile(file, source, opts = {}) {
     for (let j = h.bodyStartLine; j < h.bodyEndLine; j++) {
       const { start, end } = lines[j];
       const lineText = source.slice(start, end);
-      if (!HAN.test(lineText)) continue;
+      if (requireHan && !HAN.test(lineText)) continue;
       if (h.quotedDelimiter) {
         emitSkip(j, "shell-unsupported");
         continue;
