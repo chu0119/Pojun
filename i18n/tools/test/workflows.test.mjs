@@ -1986,9 +1986,20 @@ exit "\${FAKE_NODE_CODE:-0}"
       const { step, i } = gate("installer-smoke");
       assert.equal(step["continue-on-error"], true);
       assert.match(step.run, /bash -n "\$f"/);
-      assert.match(step.run, /for L in zh en ja ko; do bash "\$f" --lang=\$L --help/);
+      assert.match(step.run, /for L in zh en ja ko; do bash -c '\. "\$1" "\$\{@:2\}"' INSTALLER "\$f" --lang=\$L --help/);
       assert.ok(gate("installer-build").i < i);
       assert.ok(i < gate("embedui-smoke").i);
+    });
+
+    test("installer-smoke: forces a fixed $0 for every invocation before diffing, so the check cannot fail on $0 alone", () => {
+      const { step } = gate("installer-smoke");
+      // The baseline call's $0 would otherwise be the literal "install.sh"; the packed call's $0 would otherwise be
+      // $f (an absolute temp path), since build-installer's chooser dispatch preserves the caller's own $0 through
+      // to the sourced copy. Both are instead sourced under `bash -c '. "$1" "${@:2}"' INSTALLER ...`, which fixes
+      // $0 to the same literal name for every invocation.
+      assert.match(step.run, /bash -c '\. "\$1" "\$\{@:2\}"' INSTALLER install\.sh --help > "\$RUNNER_TEMP\/help-plain\.txt"/);
+      assert.match(step.run, /for L in zh en ja ko; do bash -c '\. "\$1" "\$\{@:2\}"' INSTALLER "\$f" --lang=\$L --help > "\$RUNNER_TEMP\/help-\$L\.txt"; done/);
+      assert.match(step.run, /diff -q "\$RUNNER_TEMP\/help-plain\.txt" "\$RUNNER_TEMP\/help-zh\.txt"/);
     });
 
     test("probe: run-unique PROBE and localized-release's probe knobs; never POJUN_UPDATE_REPO in its env", () => {

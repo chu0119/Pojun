@@ -536,8 +536,13 @@ jobs:
           set -euo pipefail
           f="$RUNNER_TEMP/installer/install.sh"
           bash -n "$f"
-          bash install.sh --help > "$RUNNER_TEMP/help-plain.txt"   # the un-packed install.sh's own help, as the zh baseline
-          for L in zh en ja ko; do bash "$f" --lang=$L --help > "$RUNNER_TEMP/help-$L.txt"; done
+          # The chooser's dispatch (build-installer) preserves the caller's own $0 through to the sourced copy, so a
+          # plain `bash install.sh` and `bash "$f"` would show a different $0 in the usage banner for reasons that
+          # have nothing to do with translation fidelity. Force $0 to the same fixed name for every invocation
+          # instead of text-substituting afterwards, which would also mangle the help text's own literal "install.sh"
+          # examples (unrelated to $0) differently in each file.
+          bash -c '. "$1" "${@:2}"' INSTALLER install.sh --help > "$RUNNER_TEMP/help-plain.txt"   # the un-packed install.sh's own help, as the zh baseline
+          for L in zh en ja ko; do bash -c '. "$1" "${@:2}"' INSTALLER "$f" --lang=$L --help > "$RUNNER_TEMP/help-$L.txt"; done
           diff -q "$RUNNER_TEMP/help-plain.txt" "$RUNNER_TEMP/help-zh.txt"
           if grep -qP '[\x{4e00}-\x{9fff}]' "$RUNNER_TEMP/help-en.txt"; then
             echo "::error::en help still has Han text"; exit 1
