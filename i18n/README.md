@@ -106,6 +106,28 @@ node src/cli.mjs build-locales --web ../../web --out /tmp/pojun-dist --locales z
 
 `npm run test:real` runs real builds (minutes; outputs under `$I18N_REAL_OUT`, default the OS temp dir): zh,en with the real catalog, and all four locales with a synthetic catalog that rewrites every candidate site.
 
+## Installer build
+
+`install.sh` carries its own user-facing strings, found by a second extractor (`extract/shell.mjs`) rather than the AST walk `collect` runs over `web/src`: bash has no practical JS parser, so this one is a line-and-statement scanner, default-deny like `collect.mjs` (anything it cannot confidently classify is reported as a skip, never silently dropped or guessed at). A unit is either a call-site (the first quoted argument of `info`/`ok`/`warn`/`die`/`echo`/`printf`, unless the statement redirects its output to a file) or a heredoc-body line (each Han-containing line of an unquoted-delimiter heredoc whose output is not redirected to a file; a quoted-delimiter or file-redirected heredoc is reported line-by-line as skips instead). A unit's key is built by scanning its text left to right for shell syntax (variable expansion, one-level command substitution, escapes, and for `printf` also `\n`/`\t`/conversions), turning each into a positional `{i}` placeholder; see `extract/shell.mjs`'s file comment for the exact placeholder priority and the skip reasons (`shell-file-output`, `shell-unsupported`).
+
+`collect --install-sh <file>` is optional; when given, `collect` also runs this extractor over that file and folds its candidates and skips into the same `candidates`/`skipped` arrays written to `--out` (installer candidates carry `file: "install.sh"`, unprefixed, unlike the web candidates' ref-prefix from `translate`). It prints one extra summary line only when the flag is given: `installer: N candidate(s), M skipped`.
+
+```bash
+cd i18n/tools
+node src/cli.mjs collect --root ../../web/src --out /tmp/collect.json --install-sh ../../install.sh
+```
+
+`build-installer` packs a language-selecting `install.sh`: zh verbatim, en/ja/ko rewritten from the catalog, each self-checked (`bash -n`, a structural re-extraction, and a byte-exact round-trip through the packed format, for all four locales), then all four packed behind a runtime chooser into one file. `--lang=zh|en|ja|ko` on the packed script overrides detection and skips any prompt (any other value exits 2). Otherwise the chooser reads the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set (defaulting to `en` when none of them name zh/ja/ko) and offers that as the default of an interactive prompt (shown in all four languages, read from `/dev/tty` with a 60s timeout); `-y`/`--yes`, or no usable controlling terminal, skips the prompt and uses that detected default outright.
+
+```bash
+cd i18n/tools
+node src/cli.mjs build-installer --install-sh ../../install.sh --out /tmp/install.sh
+```
+
+`--install-sh` and `--out` are required; `--catalog` and `--glossary` default as for `translate`. It prints the same per-language rewrite tally shape as `build-locales` (`rewritten`, `glossaryDeviations`, and the `unrewritten` sites by reason), then `wrote <out> (<bytes> bytes)`.
+
+`install.sh`'s ~240 existing message lines are a one-time backlog outside the ordinary per-tag sync; seed them once, locally, following [Before you seed](#before-you-seed) (with `--install-sh ../../install.sh` added to its `collect` step), with `I18N_MAX_REQUESTS_PER_RUN` raised for that one run.
+
 ## Upstream references
 
 A few upstream files name the upstream repository: `install.sh` (the release it downloads, and the `killwxapkg` asset), `build.sh`, `docker-compose.yml`, `.env.example`, `README.md` and `hosttools/hosttools.go` (a run-time download). After every sync they are pointed at the fork:

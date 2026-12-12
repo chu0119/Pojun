@@ -976,7 +976,7 @@ On a **fresh Linux server** (Debian/Ubuntu/CentOS/RHEL/Kali and others), run as 
 curl -fsSL https://github.com/shidevil/Pojun-i18n/releases/latest/download/install.sh | sudo bash
 ```
 
-The script asks you interactively (press Enter for the defaults):
+Before anything else, the script asks you to pick a language (zh/en/ja/ko), defaulting to the one guessed from your system locale; add `--lang=en` (or `ja`/`ko`/`zh`, e.g. `| sudo bash -s -- --lang=en`) to set it outright and skip the question, and `-y` skips it too, using the guessed default. It then asks you interactively (press Enter for the defaults):
 
 1. **Deployment form**: binary (recommended, systemd + the system PostgreSQL) or Docker;
 2. **Outbound proxy** (optional): enter `http://host:port` when apt or GitHub downloads are restricted;
