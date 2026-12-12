@@ -279,13 +279,13 @@ func buildTaskEgressUpstream(in taskEgressInput) *TaskEgressUpstream {
 	case in.PoolConfigured && in.PoolAvailable > 0:
 		up.Kind = egressKindProxyPool
 		up.Note = "记录代理的上游：代理池（按目标 host 逐请求选择；构建期不可知实际出口 IP）"
-	case in.StrictEgress && in.PoolConfigured:
+	case in.PoolConfigured:
 		if in.DirectRecordFallback {
 			up.Kind = egressKindDirect
-			up.Note = "记录代理的上游：严格出口兜底直连（运维显式开启；是否录制仍取决于 MITM 是否成功拦截该 host）"
+			up.Note = "记录代理的上游：直连但仍录制（运维显式开启；是否录制仍取决于 MITM 是否成功拦截该 host）"
 		} else {
 			up.Kind = egressKindStrictBlock
-			up.Note = "记录代理的上游：代理池全部熔断且严格出口开启，目标请求会快速失败（不回退直连）"
+			up.Note = "记录代理的上游：代理池全部熔断（无论是否严格出口），目标请求会快速失败（不回退直连，真实 IP 不暴露）"
 		}
 	case strings.TrimSpace(in.MITMUpstream) != "":
 		up.Kind = egressKindGlobalProxy

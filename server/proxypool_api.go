@@ -875,21 +875,11 @@ func extractIP(s string) string {
 }
 
 func looksLikeIP(v string) bool {
-	parts := strings.Split(v, ".")
-	if len(parts) != 4 {
+	v = strings.Trim(v, " \t\r\n\"'[]{}")
+	if v == "" {
 		return false
 	}
-	for _, p := range parts {
-		if p == "" || len(p) > 3 {
-			return false
-		}
-		for _, ch := range p {
-			if ch < '0' || ch > '9' {
-				return false
-			}
-		}
-	}
-	return true
+	return net.ParseIP(v) != nil
 }
 
 // maskProxy 隐藏凭据,只用于回显（用户名保留、密码替换为 ****）。

@@ -71,6 +71,7 @@ import type {
   TaskCredential,
   TaskNode,
   TaskScopeRow,
+  TaskQuarantineRow,
 } from "@/lib/types";
 
 // 紧凑格式化 token 数（12345 → 12.3k，2000000 → 2M）。
@@ -109,6 +110,13 @@ const SCOPE_SOURCE_LABELS: Record<TaskScopeRow["source"], string> = {
   auto: "自动",
   agent: "Agent",
   manual: "手动",
+};
+
+const SCOPE_STATE_LABELS: Record<NonNullable<TaskScopeRow["state"]>, string> = {
+  approved: "已批准",
+  pending: "待批准",
+  coverage: "覆盖",
+  rejected: "已拒绝",
 };
 
 function StatCard({
@@ -152,6 +160,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const [rerunning, setRerunning] = React.useState<Set<string>>(new Set());
   // 测试范围列表 + 新增表单状态。
   const [scope, setScope] = React.useState<TaskScopeRow[]>([]);
+  const [quarantine, setQuarantine] = React.useState<TaskQuarantineRow[]>([]);
   const [scopeKind, setScopeKind] = React.useState<TaskScopeRow["kind"]>("root_domain");
   const [scopeValueInput, setScopeValueInput] = React.useState("");
   const [scopeBusy, setScopeBusy] = React.useState(false);
@@ -192,6 +201,15 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       setScope(resp.scope);
     } catch {
       // 忽略：无 asset store 时接口 503，范围卡片自然为空
+    }
+  }, [taskId]);
+
+  const loadQuarantine = React.useCallback(async () => {
+    try {
+      const resp = await api.taskQuarantine(taskId);
+      setQuarantine(resp.quarantine ?? []);
+    } catch {
+      // 忽略：无 asset store 时接口 503
     }
   }, [taskId]);
 
@@ -345,6 +363,28 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   };
 
+  const dismissQuarantine = async (row: TaskQuarantineRow) => {
+    setQuarantine((prev) => prev.filter((q) => q.id !== row.id));
+    try {
+      await api.dismissTaskQuarantine(taskId, row.id);
+    } catch {
+      await loadQuarantine();
+    }
+  };
+
+  const reviewScope = async (row: TaskScopeRow, approve: boolean) => {
+    setScopeBusy(true);
+    setScopeErr("");
+    try {
+      await (approve ? api.approveTaskScope(taskId, row.id) : api.rejectTaskScope(taskId, row.id));
+      await loadScope();
+    } catch (e) {
+      setScopeErr(e instanceof Error ? e.message : "审批失败");
+    } finally {
+      setScopeBusy(false);
+    }
+  };
+
   const markRerun = (key: string, on: boolean) =>
     setRerunning((prev) => {
       const next = new Set(prev);
@@ -429,6 +469,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
 
     void load();
     void loadScope();
+    void loadQuarantine();
     void loadTokens();
     void loadGoals();
     void loadConstraints();
@@ -437,12 +478,14 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       void loadTokens();
       void loadGoals();
       void loadConstraints();
+      void loadScope(); // 授权边界会自动累积，不刷新的话总览长期是旧范围
+      void loadQuarantine();
     }, 3000);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [taskId, loadScope, loadTokens, loadGoals, loadConstraints]);
+  }, [taskId, loadScope, loadQuarantine, loadTokens, loadGoals, loadConstraints]);
 
   const running = intents.filter((i) => i.state === "running");
   const open = intents.filter((i) => i.state === "open");
@@ -850,7 +893,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           <CardTitle className="flex items-center gap-2 text-base">
             <ShieldCheckIcon className="size-4 text-emerald-500" /> 测试范围
             <span className="font-normal text-muted-foreground text-xs">
-              （覆盖度分母 + 授权边界，共 {scope.length} 条）
+              （覆盖度分母 + 授权边界，共 {scope.length} 条
+              {scope.some((s) => s.state === "pending" && s.task_id.toString() === taskId)
+                ? `，${scope.filter((s) => s.state === "pending" && s.task_id.toString() === taskId).length} 条待批准`
+                : ""}
+              ）
             </span>
           </CardTitle>
         </CardHeader>
@@ -910,6 +957,41 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                   </span>
                   <span className="min-w-0 flex-1 truncate font-mono text-xs">{scopeValue(row)}</span>
                   <span className="shrink-0 text-muted-foreground text-xs">{SCOPE_SOURCE_LABELS[row.source]}</span>
+                  <span
+                    className={
+                      row.state === "pending"
+                        ? "shrink-0 text-warning text-xs"
+                        : row.state === "rejected"
+                          ? "shrink-0 text-destructive text-xs"
+                          : row.state === "coverage"
+                            ? "shrink-0 text-muted-foreground text-xs"
+                            : "shrink-0 text-success text-xs"
+                    }
+                  >
+                    {SCOPE_STATE_LABELS[row.state ?? "approved"]}
+                  </span>
+                  {row.state === "pending" && row.task_id.toString() === taskId ? (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-6 shrink-0 px-1.5 text-xs"
+                        disabled={scopeBusy}
+                        onClick={() => void reviewScope(row, true)}
+                      >
+                        批准
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 shrink-0 px-1.5 text-destructive text-xs"
+                        disabled={scopeBusy}
+                        onClick={() => void reviewScope(row, false)}
+                      >
+                        拒绝
+                      </Button>
+                    </>
+                  ) : null}
                   {row.task_id.toString() === taskId ? (
                     <Button
                       size="sm"
@@ -930,6 +1012,32 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           )}
         </CardContent>
       </Card>
+      {/* S1b：越界资产隔离区 */}
+      {quarantine.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ShieldAlertIcon className="size-4 text-warning" /> 资产隔离区
+              <span className="font-normal text-muted-foreground text-xs">（{quarantine.length} 条越界资产，未挂到本任务）</span>
+            </CardTitle>
+            <CardDescription>
+              这些资产只登记为全局资产，不参与本任务覆盖与派发。如确属目标，请先在「测试范围」申请并等待批准，再让 Agent 重新登记。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-1.5">
+            {quarantine.map((q) => (
+              <div key={q.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-muted-foreground text-xs">{q.asset_type}</span>
+                <span className="min-w-0 flex-1 truncate font-mono text-xs" title={q.reason}>{q.asset_label}</span>
+                <span className="shrink-0 text-muted-foreground text-xs">{q.tool}</span>
+                <Button size="sm" variant="ghost" className="h-6 shrink-0 px-1.5" onClick={() => void dismissQuarantine(q)}>
+                  <Trash2Icon className="size-3.5 text-destructive" />
+                </Button>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
       {/* Heartbeat */}
       <Card>
         <CardHeader>

@@ -647,6 +647,10 @@ func restoreTaskScopes(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 			warnings = append(warnings, fmt.Sprintf("企业 %d 已删除，关联范围已跳过", companyID))
 			continue
 		}
+		// 旧归档没有 S1 的 state 列：按 approved 恢复，保持升级前语义。
+		if v, _ := row["state"].(string); v == "" {
+			row["state"] = StateScopeApproved
+		}
 		kept = append(kept, row)
 	}
 	if len(kept) == 0 {

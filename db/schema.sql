@@ -121,6 +121,8 @@ CREATE TABLE IF NOT EXISTS company_scope (
     value      TEXT,
     raw        TEXT NOT NULL,
     reason     TEXT,
+    -- S1b：企业范围也分审批状态；只有 approved 参与资产归属。
+    state      TEXT NOT NULL DEFAULT 'approved',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT uq_sv2_domain UNIQUE (company_id, domain),
     CONSTRAINT uq_sv2_net    UNIQUE (company_id, net),
@@ -132,6 +134,10 @@ CREATE TABLE IF NOT EXISTS company_scope (
 );
 -- Existing installations need the new text payload and expanded kind check.
 ALTER TABLE company_scope ADD COLUMN IF NOT EXISTS value TEXT;
+ALTER TABLE company_scope ADD COLUMN IF NOT EXISTS state TEXT NOT NULL DEFAULT 'approved';
+ALTER TABLE company_scope DROP CONSTRAINT IF EXISTS company_scope_state_check;
+ALTER TABLE company_scope ADD CONSTRAINT company_scope_state_check
+    CHECK (state IN ('approved','pending','rejected'));
 ALTER TABLE company_scope DROP CONSTRAINT IF EXISTS company_scope_kind_check;
 ALTER TABLE company_scope ADD CONSTRAINT company_scope_kind_check
     CHECK (kind IN ('domain','ip','cidr','icp','keyword'));
@@ -146,6 +152,7 @@ CREATE INDEX IF NOT EXISTS idx_sv2_net     ON company_scope USING GIST(net inet_
 CREATE UNIQUE INDEX IF NOT EXISTS uq_sv2_value ON company_scope(company_id, kind, value) WHERE kind IN ('icp','keyword');
 CREATE INDEX IF NOT EXISTS idx_sv2_icp ON company_scope(value) WHERE kind = 'icp';
 CREATE INDEX IF NOT EXISTS idx_sv2_company ON company_scope(company_id);
+CREATE INDEX IF NOT EXISTS idx_sv2_state   ON company_scope(company_id, state);
 
 -- =====================================================================
 -- B. 推理探索层
@@ -914,11 +921,19 @@ CREATE TABLE IF NOT EXISTS task_scope (
     net         CIDR,          -- ip / cidr
     value       TEXT,          -- icp / keyword
     source      TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto','agent','manual')),
+    -- S1：只有 approved 进入授权白名单；agent 新申请为 pending，自动发现为 coverage。
+    state       TEXT NOT NULL DEFAULT 'approved',
     reason      TEXT,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- 旧库升级：扩展任务范围，使其与企业范围的单文本框识别能力一致。
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS value TEXT;
+-- S1：范围审批状态。默认 approved 让存量行为不变；存量 auto 行降为 coverage。
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS state TEXT NOT NULL DEFAULT 'approved';
+ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_state_check;
+ALTER TABLE task_scope ADD CONSTRAINT task_scope_state_check
+    CHECK (state IN ('approved','pending','coverage','rejected'));
+UPDATE task_scope SET state='coverage' WHERE source='auto' AND state='approved';
 ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_kind_check;
 ALTER TABLE task_scope ADD CONSTRAINT task_scope_kind_check
     CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword'));
@@ -929,6 +944,32 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_v2 ON task_scope(
 CREATE INDEX IF NOT EXISTS idx_ts_domain  ON task_scope(domain) WHERE kind IN ('root_domain','subdomain');
 CREATE INDEX IF NOT EXISTS idx_ts_net     ON task_scope USING GIST(net inet_ops) WHERE kind IN ('ip','cidr');
 CREATE INDEX IF NOT EXISTS idx_ts_company ON task_scope(company_id) WHERE kind = 'company';
+CREATE INDEX IF NOT EXISTS idx_ts_state   ON task_scope(task_id, state);
+
+-- S1b：越界资产隔离区。资产只登记为全局资产，不挂到任务；运营者批准范围后可重新入库。
+CREATE TABLE IF NOT EXISTS task_asset_quarantine (
+    id         BIGSERIAL PRIMARY KEY,
+    task_id    BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    asset_id   BIGINT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    tool       TEXT NOT NULL,
+    reason     TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_task_asset_quarantine UNIQUE (task_id, asset_id)
+);
+CREATE INDEX IF NOT EXISTS idx_task_asset_quarantine_task ON task_asset_quarantine(task_id, id);
+
+-- S2：越界记账。记录被范围闸门拦下的尝试（出口闸/请求前检查/资产隔离/锚点拒绝），
+-- 供 planner 每轮纠偏与运营者排查；不改变拦截本身的判定。
+CREATE TABLE IF NOT EXISTS scope_violations (
+    id            BIGSERIAL PRIMARY KEY,
+    task_id       BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    kind          TEXT NOT NULL,
+    target        TEXT NOT NULL,
+    owner_task_id BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
+    detail        TEXT NOT NULL DEFAULT '',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_scope_violations_task ON scope_violations(task_id, created_at DESC);
 
 -- =====================================================================
 -- E. Agents / 提示词模板 / 变量目录

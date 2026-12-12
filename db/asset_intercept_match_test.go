@@ -99,6 +99,31 @@ func TestEvaluateAssetGate(t *testing.T) {
 	}
 }
 
+// insert_assets 这类「先校验后写」入口按候选坐标判定；任务级/全局规则都生效，
+// 不再需要先入库拿 id。
+func TestCheckAssetCandidatesIntercept(t *testing.T) {
+	d := openTestDB(t)
+	const pattern = ".s0-gate.example"
+	if _, err := d.Exec(`INSERT INTO asset_intercept_rules(enabled, kind, pattern, note, builtin)
+VALUES (true, 'fuzzy_domain', $1, 's0 test', false)`, pattern); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM asset_intercept_rules WHERE pattern=$1 AND builtin=false`, pattern)
+	})
+	as := d.Assets()
+	ok, reason, err := as.CheckAssetCandidatesIntercept(0, []string{"portal" + pattern}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok || reason == "" {
+		t.Fatalf("候选命中拦截规则应被拒绝: ok=%v reason=%q", ok, reason)
+	}
+	if ok, _, err := as.CheckAssetCandidatesIntercept(0, []string{"example.com"}, nil, nil); err != nil || !ok {
+		t.Fatalf("未命中规则应放行: ok=%v err=%v", ok, err)
+	}
+}
+
 func TestAssetInterceptCandidates(t *testing.T) {
 	// 只带 URL 的服务资产：host 应被拆出并归入域名候选，从而被 fuzzy_domain 命中。
 	a := &Asset{Type: "service", URL: "https://portal.example.gov.cn:8443/app"}

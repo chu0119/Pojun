@@ -924,8 +924,6 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 				m.restoreProxyBreaks() // 重启后保留「已知不通」，避免死代理复活
 			}
 		}
-		// 池为空或全部熔断时，后台探测本机 Clash 混合端口（不阻塞启动）。
-		go autoDetectLocalProxyForManager(context.Background(), m)
 	}
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
 	// Reconcile the seeded browser MCP with the persisted capture state, so a
@@ -1378,7 +1376,9 @@ func (m *Manager) ProxyAddr() string {
 			if g != "" {
 				return g
 			}
-			if m.traffic.StrictEgress() {
+			// P0：池已配置但全部熔断时失败关闭（无论是否严格出口）——录制代理挂了
+			// 不能变成「绕过出口直连」，那会把真实 IP 直接暴露给目标。
+			if m.traffic.ProxyPoolConfigured() || m.traffic.StrictEgress() {
 				return strictEgressBlockProxy
 			}
 			return ""
@@ -1400,9 +1400,9 @@ func (m *Manager) ProxyAddr() string {
 		if p := m.traffic.ProxyPoolPick(""); p != "" {
 			return p
 		}
-		if m.traffic.StrictEgress() && m.traffic.ProxyPoolConfigured() {
-			// 池已配置但全部熔断：有全局代理就走全局代理（仍是代理），
-			// 没有就返回哨兵地址让请求失败——绝不回退直连。
+		// P0：池已配置但全部熔断：有全局代理就走全局代理（仍是代理），
+		// 没有就返回哨兵地址让请求失败——绝不回退直连（无论是否严格出口）。
+		if m.traffic.ProxyPoolConfigured() {
 			m.mu.RLock()
 			g := m.globalProxy
 			m.mu.RUnlock()

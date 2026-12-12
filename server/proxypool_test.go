@@ -456,3 +456,24 @@ func TestProxyPoolPutRequiresConfirmToClear(t *testing.T) {
 		t.Fatalf("确认清空应 200，得到 %d body=%s", w.Code, w.Body.String())
 	}
 }
+
+// P0：健康检查测出口 IP；解析要同时支持 IPv4 与 IPv6 回显（含 JSON 包装）。
+func TestExtractExitIPV4AndV6(t *testing.T) {
+	cases := map[string]string{
+		"203.0.113.7":           "203.0.113.7",
+		"203.0.113.7\n":         "203.0.113.7",
+		`{"ip":"198.51.100.9"}`: "198.51.100.9",
+		"2001:db8::1":           "2001:db8::1",
+		`{"ip":"2001:db8::2"}`:  "2001:db8::2",
+		"not an ip":             "",
+		"<html>blocked</html>":  "",
+	}
+	for in, want := range cases {
+		if got := extractIP(in); got != want {
+			t.Errorf("extractIP(%q)=%q want %q", in, got, want)
+		}
+	}
+	if defaultProxyCheckTarget == "https://www.gstatic.com/generate_204" {
+		t.Fatal("default health target must measure exit IP, not 204")
+	}
+}

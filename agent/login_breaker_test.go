@@ -102,7 +102,11 @@ func TestSessionLoginBreakerIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.DeleteTask(task.ID)
-	if _, err := assets.AddAgentScope(task.ID, "cidr", "10.77.1.0/24", "test", "agent"); err != nil {
+	if _, err := assets.AddAgentScope(task.ID, "cidr", "10.77.1.0/24", "test", "manual"); err != nil {
+		t.Fatal(err)
+	}
+	// S0：http 请求发出前会校验 task_scope，httptest 目标是回环地址，必须显式在范围内。
+	if _, err := assets.AddAgentScope(task.ID, "cidr", "127.0.0.1/32", "test", "manual"); err != nil {
 		t.Fatal(err)
 	}
 	var assetID int64
@@ -211,7 +215,11 @@ func TestSessionLoginInvalidAuthIndexErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.DeleteTask(task.ID)
-	if _, err := assets.AddAgentScope(task.ID, "cidr", "10.78.1.0/24", "test", "agent"); err != nil {
+	if _, err := assets.AddAgentScope(task.ID, "cidr", "10.78.1.0/24", "test", "manual"); err != nil {
+		t.Fatal(err)
+	}
+	// S0：httptest 目标是回环地址，必须显式在范围内才会发出登录请求。
+	if _, err := assets.AddAgentScope(task.ID, "cidr", "127.0.0.1/32", "test", "manual"); err != nil {
 		t.Fatal(err)
 	}
 	// 顺序敏感：auth[1] 只有 note（无效占位），auth[0] 有效

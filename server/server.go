@@ -1043,6 +1043,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}/scope", s.taskScopeList)
 	mux.HandleFunc("POST /api/tasks/{id}/scope", s.taskScopeAdd)
 	mux.HandleFunc("DELETE /api/tasks/{id}/scope/{sid}", s.taskScopeDelete)
+	mux.HandleFunc("POST /api/tasks/{id}/scope/{sid}/approve", s.taskScopeApprove)   // S1:运营者批准 agent 范围申请
+	mux.HandleFunc("POST /api/tasks/{id}/scope/{sid}/reject", s.taskScopeReject)    // S1:拒绝申请(同值重申报错)
+	mux.HandleFunc("GET /api/tasks/{id}/quarantine", s.taskQuarantineList)          // S1b:范围外资产隔离区
+	mux.HandleFunc("DELETE /api/tasks/{id}/quarantine/{qid}", s.taskQuarantineDelete)
+	mux.HandleFunc("GET /api/tasks/{id}/scope-violations", s.taskScopeViolations)   // S2:越界记账(最近记录+24h 计数)
 	mux.HandleFunc("GET /api/tasks/{id}/goals", s.listGoals)                       // 目标管理:列出本任务全部目标
 	mux.HandleFunc("POST /api/tasks/{id}/goals", s.addGoal)                        // 目标管理:人工新增目标(复活任务)
 	mux.HandleFunc("PATCH /api/tasks/{id}/goals/{gid}", s.editGoal)                // 目标管理:修改目标(复活任务)
@@ -1079,6 +1084,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/companies/{id}", s.getCompany)
 	mux.HandleFunc("DELETE /api/companies/{id}", s.deleteCompany)
 	mux.HandleFunc("POST /api/companies/{id}/scope", s.addCompanyScope)
+	mux.HandleFunc("POST /api/companies/{id}/scope/{sid}/approve", s.companyScopeApprove) // S1b:企业范围审批
+	mux.HandleFunc("POST /api/companies/{id}/scope/{sid}/reject", s.companyScopeReject)
 	mux.HandleFunc("POST /api/companies/reattribute", s.reattribute)
 
 	mux.HandleFunc("GET /api/exploration/frontier", s.frontier)
@@ -2532,6 +2539,134 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, ts)
+}
+
+// taskScopeApprove / taskScopeReject 让运营者处理 agent 申请的范围（S1）。
+// 只有 pending 行可以流转；已处理或不存在分别返回 409 / 404。
+func (s *Server) taskScopeApprove(w http.ResponseWriter, r *http.Request) {
+	s.taskScopeSetState(w, r, db.StateScopeApproved)
+}
+
+func (s *Server) taskScopeReject(w http.ResponseWriter, r *http.Request) {
+	s.taskScopeSetState(w, r, db.StateScopeRejected)
+}
+
+func (s *Server) taskScopeSetState(w http.ResponseWriter, r *http.Request, state string) {
+	if rejectMalformedActionBody(w, r) {
+		return
+	}
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	as := s.m.Assets()
+	if as == nil {
+		writeErr(w, 503, "asset store 未启用")
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	scopeID, err := strconv.ParseInt(r.PathValue("sid"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "invalid scope id")
+		return
+	}
+	ts, err := as.SetTaskScopeState(taskID, scopeID, state, "operator")
+	if errors.Is(err, db.ErrTaskScopeNotPending) {
+		if exists, e := as.TaskScopeExists(taskID, scopeID); e == nil && !exists {
+			writeErr(w, 404, "scope row not found")
+			return
+		}
+		writeErr(w, 409, "该范围不在待审批状态（可能已批准或已拒绝）")
+		return
+	}
+	if err != nil {
+		writeInternalError(w, "api", err)
+		return
+	}
+	writeJSON(w, 200, ts)
+}
+
+// taskQuarantineList / taskQuarantineDelete 暴露 S1b 资产隔离区：越界资产只登记为
+// 全局资产，运营者可从任务页查看并丢弃，或批准范围后重新入库。
+func (s *Server) taskQuarantineList(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	as := s.m.Assets()
+	if as == nil {
+		writeErr(w, 503, "asset store 未启用")
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	rows, err := as.ListAssetQuarantine(taskID)
+	if err != nil {
+		writeInternalError(w, "api", err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"quarantine": rows})
+}
+
+func (s *Server) taskQuarantineDelete(w http.ResponseWriter, r *http.Request) {
+	if rejectMalformedActionBody(w, r) {
+		return
+	}
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	as := s.m.Assets()
+	if as == nil {
+		writeErr(w, 503, "asset store 未启用")
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	qid, err := strconv.ParseInt(r.PathValue("qid"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "invalid quarantine id")
+		return
+	}
+	okDeleted, err := as.DeleteAssetQuarantine(taskID, qid)
+	if err != nil {
+		writeInternalError(w, "api", err)
+		return
+	}
+	if !okDeleted {
+		writeErr(w, 404, "quarantine row not found")
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// taskScopeViolations 返回最近的越界记录与近 24 小时计数（S2 闸 4）。
+func (s *Server) taskScopeViolations(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	as := s.m.Assets()
+	if as == nil {
+		writeErr(w, 503, "asset store 未启用")
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	limit := 50
+	if v := strings.TrimSpace(r.URL.Query().Get("limit")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			limit = n
+		}
+	}
+	rows, err := as.ListScopeViolations(taskID, limit)
+	if err != nil {
+		writeInternalError(w, "api", err)
+		return
+	}
+	count, _ := as.CountScopeViolationsSince(taskID, time.Now().Add(-24*time.Hour))
+	writeJSON(w, 200, map[string]any{"violations": rows, "count_24h": count})
 }
 
 func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {

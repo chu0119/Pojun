@@ -114,7 +114,10 @@ type ToolSet struct {
 	vision bool
 	as     *db.AssetStore   // asset store (optional; nil = asset tools not available)
 	cs     *db.CompanyStore // company store (optional)
-	ts     *db.ExplorationStore
+	// scopeSource 决定 add_task_scope 写入的来源：普通 Agent 为 agent（S1 落 pending），
+	// goals 拆解直接来自用户任务描述，设为 manual（直接 approved）。
+	scopeSource string
+	ts          *db.ExplorationStore
 	// taskCredResolver resolves task-level named credentials (#24) without
 	// exposing secrets to the model. nil = feature unavailable (tests/legacy).
 	taskCredResolver TaskCredentialResolver
@@ -610,6 +613,16 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 		gsum = append(gsum, gm)
 	}
 	out["goals"] = gsum
+	// 闸 4（S2）：近 24 小时被范围闸门拦下的尝试次数。出现即说明方向跑偏，
+	// 提醒 planner 改派范围内方向；0 次不产生字段，老任务提示不变。
+	if t.taskID > 0 && t.as != nil {
+		if n, err := t.as.CountScopeViolationsSince(t.taskID, time.Now().Add(-24*time.Hour)); err == nil && n > 0 {
+			out["scope_violations"] = map[string]any{
+				"count_24h": n,
+				"message":   fmt.Sprintf("本任务近 24 小时已有 %d 次越界尝试被拦截：不要再派范围外目标，先确认 scope 或改打范围内资产。", n),
+			}
+		}
+	}
 	// hints: 人类/主 agent 通过 add_hint 挂上图的战略提示；folded in so the
 	// planner reads them every round when generating intents (否则只写不读).
 	hints, _ := t.ts.ListByKind(db.KindHint, 50)
@@ -1513,8 +1526,8 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		}
 	}
 	anchors := pidList(it.AssetIDs)
-	// 资产拦截：意图绑定的资产若命中系统资产拦截规则，则禁止下发该意图。
-	if t.as != nil && len(anchors) > 0 {
+	// S0：意图引用的资产必须过拦截闸门（被禁止/不在允许范围的资产不派发）。
+	if t.as != nil && t.taskID > 0 && len(anchors) > 0 {
 		hits, err := t.as.CheckAssetsIntercept(t.taskID, anchors)
 		if err != nil {
 			return 0, fmt.Errorf("资产拦截校验失败：%w", err)
@@ -1526,6 +1539,10 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 				fmt.Fprintf(&b, "\n - %s", h.Describe())
 			}
 			return 0, fmt.Errorf("%s", b.String())
+		}
+		// S1b：锚点还要落在已批准范围；越界锚点直接拒绝派发。
+		if msg := t.requireAssetInApprovedScope(anchors); msg != "" {
+			return 0, fmt.Errorf("%s", msg)
 		}
 	}
 	payload := map[string]any{"summary": summary}
@@ -1735,6 +1752,7 @@ func (t *ToolSet) retireIntent() actool.CoreTool {
 			"真实业务入口已在别处定位到、或该方向已被结论排除。退役不删除证据/血缘，只置为 deleted 并记录原因，"+
 			"之后不会再被 worker 领取。正在执行的意图不能退役——先用 kill_work 终止。\n"+
 			"护栏：每轮最多 6 条；因『重复』退役必须用 superseded_by 指明存活的替代意图（不能指向已退役的）；"+
+			"授权/合规/范围类理由会被平台拒绝（运行时校验）；例外：理由引用了平台范围闸门的真实拒绝（如 [scope_blocked]、资产被拦截规则拒绝）时按前提失效接受。"+
 			"声称『前提失效』时必须在 reason 里引用否定它的事实/finding 节点号。",
 		obj(map[string]any{
 			"ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "要退役的意图节点 id（必须是 open 状态，可多条；本轮累计最多 6 条）"},
@@ -2226,6 +2244,8 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if msg := t.scopeGuardError(pidList(a.AssetIDs)); msg != "" {
 			return actool.Errorf(msg), nil
 		}
+		// S0：写入已放行时仍做跨任务归因提示（来源/继承资产默认只读）。
+		scopeWarn := t.scopeWarning(pidList(a.AssetIDs))
 		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, VerificationStrategy: a.VerificationStrategy, RootCauseKey: a.RootCauseKey, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), CrossTaskNotifyDedup: t.CrossTaskNotifyDedup}
 		var recorded *db.RecordedFinding
 		if t.findingRecorder != nil {
@@ -2262,7 +2282,8 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			SRCReview          any                `json:"src_review,omitempty"`
 			ChainNote          string             `json:"chain_note,omitempty"`
 			VerificationAudit  *VerificationAudit `json:"verification_audit,omitempty"`
-		}{RecordedFinding: recorded, EvidenceStatus: "bound", EvidenceVerifyNote: verifyNote, SRCReview: review}
+			ScopeWarning       string             `json:"scope_warning,omitempty"`
+		}{RecordedFinding: recorded, EvidenceStatus: "bound", EvidenceVerifyNote: verifyNote, SRCReview: review, ScopeWarning: scopeWarn}
 		if normalizedNote != "" {
 			result.EvidenceNote = normalizedNote
 		}
@@ -2413,6 +2434,10 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	if msg := t.scopeGuardError(assetIDs); msg != "" {
 		return 0, fmt.Errorf("%s", msg)
 	}
+	// S0：写入已放行时仍做跨任务归因提示（来源/继承资产默认只读）。
+	if w := t.scopeWarning(assetIDs); w != "" {
+		t.lastScopeWarnings = append(t.lastScopeWarnings, w)
+	}
 	id, err := t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, assetIDs)
 	if err != nil {
 		return 0, err
@@ -2465,8 +2490,31 @@ func (t *ToolSet) missingAssetIDs(ids []int64) []int64 {
 //	foreign：完全越界 → 一律拒绝。
 //
 // 返回空串表示放行；非空是给模型的中文纠正提示（含资产标签，便于它自己纠正）。
-// 查询失败 fail-open（返回空串）——闸门故障不能把正常任务全部卡死，由调用方记日志。
+// 查询失败按拒绝处理（fail-closed）：同库查询都失败时写入本来也不会成功，
+// 不能把故障解释成「允许越界」。
 func (t *ToolSet) scopeGuardError(ids []int64) string {
+	if t.as == nil || t.taskID <= 0 || len(ids) == 0 {
+		return ""
+	}
+	_, source, foreign, err := t.as.ClassifyAssetsForTask(t.taskID, ids)
+	if err != nil {
+		return "【授权边界】资产归属校验失败，本次写入已拒绝：" + err.Error() + "。请稍后重试，不要改用其它工具绕过。"
+	}
+	var bad []int64
+	if len(source) > 0 && !t.ScopeInheritWrites {
+		bad = append(bad, source...)
+	}
+	bad = append(bad, foreign...)
+	if len(bad) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("【授权边界】资产 %v 不属于本任务的自有授权范围（或仅来自继承范围，默认只读），不能作为事实/漏洞的锚点。请改用本任务自有资产；确属目标时先由运营者把范围加进本任务，不要跨任务串资产。", bad)
+}
+
+// scopeWarning 是 v0.10 恢复的「跨任务写回归因」：不阻断写入，只把
+// source/foreign 资产提示给模型（ScopeWriteGuard 开关可关闭提示）。
+// 这样既不会卡住合法深挖，又能避免跨任务串资产被静默忽略。
+func (t *ToolSet) scopeWarning(ids []int64) string {
 	if !t.ScopeWriteGuard || t.as == nil || t.taskID <= 0 || len(ids) == 0 {
 		return ""
 	}

@@ -21,7 +21,7 @@ func TestCoverageMatrixData(t *testing.T) {
 	if _, err := as.UpsertRootDomain(UpsertRootDomainReq{Domain: "cov.example.com", TaskID: task.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := as.AddAgentScope(task.ID, "root_domain", "cov.example.com", "test", "agent"); err != nil {
+	if _, err := as.AddAgentScope(task.ID, "root_domain", "cov.example.com", "test", "manual"); err != nil {
 		t.Fatal(err)
 	}
 	svcID, err := as.UpsertHTTPService(UpsertHTTPServiceReq{URL: "https://api.cov.example.com", TaskID: task.ID})

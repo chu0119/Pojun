@@ -2,6 +2,7 @@ package db
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -80,5 +81,246 @@ VALUES ($1, 'root_domain', 'example.com', 'auto', '测试用') ON CONFLICT DO NO
 	var linked int
 	if err := d.QueryRow(`SELECT count(*) FROM task_asset_links WHERE task_id=$1 AND source='auto'`, tk.ID).Scan(&linked); err != nil || linked < 3 {
 		t.Fatalf("task_asset_links=%d err=%v", linked, err)
+	}
+}
+
+// 自动入范围必须归属基线（同根域 / 基线网段内），公共基础设施永不自动扩。
+func TestAutoScopeAttribution(t *testing.T) {
+	d, as, _ := testSetup(t)
+	t.Cleanup(func() { _ = d.Close() })
+	tk, err := d.CreateTask("归属校验", "目标 example.com", nil, 0, 0)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	t.Cleanup(func() { _, _ = d.DeleteTaskCascade(tk.ID, true, true) })
+
+	// 基线：根域 example.com + 网段 10.0.0.0/24（source=manual）
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, domain, source) VALUES ($1,'root_domain','example.com','manual')`, tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, net, source) VALUES ($1,'cidr','10.0.0.0/24','manual')`, tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	count := func() int {
+		var n int
+		_ = d.QueryRow(`SELECT count(*) FROM task_scope WHERE task_id=$1 AND source='auto'`, tk.ID).Scan(&n)
+		return n
+	}
+	cases := []struct {
+		name      string
+		assetType string
+		domain    string
+		ip        string
+		want      bool
+	}{
+		{"same root", "subdomain", "api.example.com", "", true},
+		{"other domain", "subdomain", "evil.org", "", false},
+		{"infra minio", "subdomain", "play.min.io", "", false},
+		{"infra github", "service", "api.github.com", "", false},
+		{"ip in baseline", "ip", "", "10.0.0.5", true},
+		{"ip outside", "ip", "", "8.8.8.8", false},
+	}
+	for i, c := range cases {
+		before := count()
+		if err := as.AddAutoScope(tk.ID, c.assetType, c.domain, "", c.ip); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		got := count() > before
+		if got != c.want {
+			t.Fatalf("%s: allowed=%v want %v (case %d)", c.name, got, c.want, i)
+		}
+	}
+
+	// S0：没有基线（运营者未批准范围）时不再自动收范围。
+	tk2, err := d.CreateTask("无基线", "目标", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.DeleteTaskCascade(tk2.ID, true, true) })
+	if err := as.AddAutoScope(tk2.ID, "subdomain", "whatever.example.net", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	_ = d.QueryRow(`SELECT count(*) FROM task_scope WHERE task_id=$1 AND source='auto'`, tk2.ID).Scan(&n)
+	if n != 0 {
+		t.Fatalf("empty baseline must not auto-expand scope, got %d", n)
+	}
+}
+
+// 存量越界范围审计：只回放规则、不删数据；坏行必须标出原因。
+func TestAuditAutoScopeReportsLegacyRows(t *testing.T) {
+	d, as, _ := testSetup(t)
+	t.Cleanup(func() { _ = d.Close() })
+	tk, err := d.CreateTask("审计任务", "目标", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.DeleteTaskCascade(tk.ID, true, true) })
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, domain, source) VALUES ($1,'root_domain','example.com','manual')`, tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, net, source) VALUES ($1,'cidr','10.0.0.0/24','manual')`, tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟 v0.9.14 之前自动扩进来的越界行（新代码不会再写入，但存量存在）。
+	legacy := []struct {
+		kind, domain, net, reason string
+	}{
+		{"subdomain", "api.example.com", "", "ok"},
+		{"subdomain", "evil.org", "", "outside-baseline"},
+		{"subdomain", "play.min.io", "", "infra-blacklist"},
+		{"ip", "", "8.8.8.8", "outside-baseline"},
+	}
+	for _, l := range legacy {
+		if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, domain, net, source) VALUES ($1,$2,NULLIF($3,''),NULLIF($4,'')::inet,'auto')`,
+			tk.ID, l.kind, l.domain, l.net); err != nil {
+			t.Fatalf("insert %s %s: %v", l.kind, l.domain+l.net, err)
+		}
+	}
+	// 无基线的老任务：审计按兼容语义放行。
+	tk2, err := d.CreateTask("无基线", "目标", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.DeleteTaskCascade(tk2.ID, true, true) })
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, domain, source) VALUES ($1,'subdomain','whatever.example.net','auto')`, tk2.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := as.AuditAutoScope()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]AutoScopeAudit{}
+	for _, it := range items {
+		if it.TaskID != tk.ID {
+			continue
+		}
+		key := it.Domain
+		if key == "" {
+			key = strings.TrimSuffix(it.Net, "/32")
+		}
+		got[key] = it
+	}
+	for _, l := range legacy {
+		key := l.domain
+		if key == "" {
+			key = l.net
+		}
+		it, ok := got[key]
+		if !ok {
+			t.Fatalf("审计缺少 %s", key)
+		}
+		if it.Reason != l.reason {
+			t.Fatalf("%s reason=%s want %s", key, it.Reason, l.reason)
+		}
+		if l.reason == "ok" && !it.Allowed {
+			t.Fatalf("%s 应保留", key)
+		}
+		if l.reason != "ok" && it.Allowed {
+			t.Fatalf("%s 不应保留", key)
+		}
+	}
+}
+
+func TestScopeAllowsHost(t *testing.T) {
+	d, as, _ := testSetup(t)
+	t.Cleanup(func() { _ = d.Close() })
+	tk, err := d.CreateTask("scope host 匹配", "目标", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.DeleteTaskCascade(tk.ID, true, true) })
+
+	// 空白任务：hasScope=false，不产生越界告警。
+	if allowed, has, err := as.ScopeAllowsHost(tk.ID, "anything.example.net"); err != nil || !allowed || has {
+		t.Fatalf("empty scope: allowed=%v has=%v err=%v", allowed, has, err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO task_scope(task_id, kind, domain, source, reason) VALUES ($1,'root_domain','example.com','manual','t')`,
+		`INSERT INTO task_scope(task_id, kind, net, source, reason) VALUES ($1,'cidr','10.0.0.0/8','manual','t')`,
+		`INSERT INTO task_scope(task_id, kind, value, source, reason) VALUES ($1,'ip','192.0.2.5','manual','t')`,
+		`INSERT INTO task_scope(task_id, kind, net, source, reason) VALUES ($1,'ip','198.51.100.7','manual','t')`,
+	} {
+		if _, err := d.Exec(stmt, tk.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		host string
+		want bool
+	}{
+		{"api.example.com", true},
+		{"example.com", true},
+		{"evil-example.com", false},
+		{"other.example.net", false},
+		{"10.1.2.3", true},
+		{"192.0.2.5", true},
+		{"192.0.2.6", false},
+		{"198.51.100.7", true}, // ip 行的地址落在 net 列也要命中（A5）
+		{"203.0.113.9", false},
+	} {
+		allowed, has, err := as.ScopeAllowsHost(tk.ID, c.host)
+		if err != nil {
+			t.Fatalf("%s: %v", c.host, err)
+		}
+		if !has {
+			t.Fatalf("%s: hasScope=false", c.host)
+		}
+		if allowed != c.want {
+			t.Fatalf("%s: allowed=%v want %v", c.host, allowed, c.want)
+		}
+	}
+}
+
+// 只声明了 IP/CIDR 的任务，自动发现的域名不在授权范围内（不能借“无域名基线”
+// 把任意第三方域名扩进 scope）。
+func TestAutoScopeDomainDeniedForIPOnlyBaseline(t *testing.T) {
+	d, as, _ := testSetup(t)
+	t.Cleanup(func() { _ = d.Close() })
+	tk, err := d.CreateTask("仅 IP 范围", "目标", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.DeleteTaskCascade(tk.ID, true, true) })
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, net, source) VALUES ($1,'cidr','10.0.0.0/24','manual')`, tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := as.AddAutoScope(tk.ID, "subdomain", "evil.org", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	_ = d.QueryRow(`SELECT count(*) FROM task_scope WHERE task_id=$1 AND source='auto'`, tk.ID).Scan(&n)
+	if n != 0 {
+		t.Fatalf("IP-only 基线不应自动扩域名，got %d 条", n)
+	}
+}
+
+// TestRegisterTaskScopesAcceptsHostMaskIP 显式目标清单与重跑还原都会把
+// 单 IP 转成 /32（IPv6 /128）再交给注册入口；这里锁住「主机掩码按 ip 接受」
+// 的契约，避免整批原子注册因一条 IP 失败。
+func TestRegisterTaskScopesAcceptsHostMaskIP(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	tk, err := d.CreateTask("IP 范围注册", "https://ip-scope.example", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.DeleteTaskCascade(tk.ID, true, true) })
+	if _, err := d.Assets().RegisterTaskAssetScopes(tk.ID, []ScopeInput{
+		{Kind: "ip", Value: "192.0.2.77/32"},
+		{Kind: "domain", Value: "ip-scope.example"},
+	}); err != nil {
+		t.Fatalf("register host-mask ip: %v", err)
+	}
+	var kind, net string
+	if err := d.QueryRow(`SELECT kind, net::text FROM task_scope WHERE task_id=$1 AND kind='ip'`, tk.ID).Scan(&kind, &net); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "ip" || net != "192.0.2.77/32" {
+		t.Fatalf("scope = kind %q net %q, want ip 192.0.2.77/32", kind, net)
 	}
 }

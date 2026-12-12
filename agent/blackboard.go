@@ -167,6 +167,12 @@ func buildBlackboardIndex(data map[string]any, textCap int, optional bool) strin
 		}
 		b.WriteString(fmt.Sprintf(" hosts=%v", valueOrZero(cov["host_count"])))
 	}
+	// 闸 4：越界记账。有记录才显示，避免给正常任务加噪音。
+	if sv := mapValue(data["scope_violations"]); sv != nil {
+		if n := intValue(sv["count_24h"]); n > 0 {
+			b.WriteString(fmt.Sprintf(" 越界尝试=%d（方向错误：别再打范围外）", n))
+		}
+	}
 	b.WriteString("\n")
 
 	// hints：战略提示，不折叠。最多展示 10 条正文，其余只列 id（仍然可见）。

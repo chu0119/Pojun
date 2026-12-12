@@ -397,7 +397,8 @@ func TestClassifyEgressRouteMatchesProxyAddr(t *testing.T) {
 		{name: "pool", pool: pool, wantKind: egressKindProxyPool},
 		{name: "global", global: globalURL, wantKind: egressKindGlobalProxy},
 		{name: "direct", wantKind: egressKindDirect, wantNoAddr: true},
-		{name: "pool_broken_not_strict", pool: pool, markBad: true, wantKind: egressKindDirect, wantNoAddr: true},
+		// P0：池已配置但全部熔断时失败关闭（无论是否严格出口），不再回退直连。
+		{name: "pool_broken_not_strict", pool: pool, markBad: true, wantKind: egressKindStrictBlock, wantNoAddr: true},
 		{name: "strict_no_global", pool: pool, markBad: true, strict: true, wantKind: egressKindStrictBlock, wantNoAddr: true},
 		{name: "strict_with_global", pool: pool, markBad: true, strict: true, global: globalURL, wantKind: egressKindGlobalProxy},
 	}

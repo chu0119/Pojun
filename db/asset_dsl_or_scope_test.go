@@ -111,10 +111,10 @@ func TestQueryDSLInScopeOrDoesNotEscapeScope(t *testing.T) {
 	t.Cleanup(func() { _ = d.DeleteTask(taskB.ID) })
 
 	// 两个任务各给一个互不重叠的 /24 scope
-	if _, err := assets.AddAgentScope(taskA.ID, "cidr", "10.99.1.0/24", "test A", "agent"); err != nil {
+	if _, err := assets.AddAgentScope(taskA.ID, "cidr", "10.99.1.0/24", "test A", "manual"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := assets.AddAgentScope(taskB.ID, "cidr", "10.99.2.0/24", "test B", "agent"); err != nil {
+	if _, err := assets.AddAgentScope(taskB.ID, "cidr", "10.99.2.0/24", "test B", "manual"); err != nil {
 		t.Fatal(err)
 	}
 

@@ -40,6 +40,7 @@ type ScopeRule struct {
 	Net       string `json:"net,omitempty"`
 	Value     string `json:"value,omitempty"`
 	Raw       string `json:"raw"`
+	State     string `json:"state"`
 	Reason    string `json:"reason,omitempty"`
 }
 
@@ -47,8 +48,9 @@ type ScopeRule struct {
 type CompanyStore struct{ db *DB }
 
 var (
-	ErrCompanyNameConflict = errors.New("company name already exists")
-	ErrCompanyNotFound     = errors.New("company not found")
+	ErrCompanyNameConflict    = errors.New("company name already exists")
+	ErrCompanyNotFound        = errors.New("company not found")
+	ErrCompanyScopeNotPending = errors.New("company scope row is not pending")
 )
 
 const (
@@ -153,7 +155,7 @@ RETURNING id`, name, nkey, logoVal).Scan(&id); err != nil {
 		return 0, 0, 0, invalid, validationErrors, err
 	}
 
-	added, skipped, needsAttribution, err := insertScopeRulesTx(tx, id, rules, reason)
+	added, skipped, needsAttribution, err := insertScopeRulesTx(tx, id, rules, reason, StateScopeApproved)
 	if err != nil {
 		return 0, 0, 0, invalid, validationErrors, err
 	}
@@ -297,7 +299,7 @@ ORDER BY c.name`)
 func (s *CompanyStore) GetScope(companyID int64) ([]ScopeRule, error) {
 	rows, err := s.db.Query(`
 SELECT id, company_id, kind,
-       COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), raw, COALESCE(reason,'')
+       COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), raw, state, COALESCE(reason,'')
 FROM company_scope
 WHERE company_id = $1
 ORDER BY id`, companyID)
@@ -308,12 +310,68 @@ ORDER BY id`, companyID)
 	out := make([]ScopeRule, 0)
 	for rows.Next() {
 		var r ScopeRule
-		if err := rows.Scan(&r.ID, &r.CompanyID, &r.Kind, &r.Domain, &r.Net, &r.Value, &r.Raw, &r.Reason); err != nil {
+		if err := rows.Scan(&r.ID, &r.CompanyID, &r.Kind, &r.Domain, &r.Net, &r.Value, &r.Raw, &r.State, &r.Reason); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// SetScopeState 审批一条企业范围（仅 pending 可流转）。批准后重算企业归属。
+func (s *CompanyStore) SetScopeState(companyID, scopeID int64, state, actor string) (ScopeRule, error) {
+	if state != StateScopeApproved && state != StateScopeRejected {
+		return ScopeRule{}, fmt.Errorf("unsupported company scope state %q", state)
+	}
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		actor = "operator"
+	}
+	note := "\n[审批] 已批准（" + actor + "）"
+	if state == StateScopeRejected {
+		note = "\n[审批] 已拒绝（" + actor + "）"
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return ScopeRule{}, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := lockCompanyScopeMutation(tx); err != nil {
+		return ScopeRule{}, err
+	}
+	res, err := tx.Exec(`UPDATE company_scope
+SET state=$3, reason=COALESCE(reason,'')||$4
+WHERE id=$1 AND company_id=$2 AND state='pending'`, scopeID, companyID, state, note)
+	if err != nil {
+		return ScopeRule{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		var exists bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM company_scope WHERE id=$1 AND company_id=$2)`,
+			scopeID, companyID).Scan(&exists); err != nil {
+			return ScopeRule{}, err
+		}
+		if !exists {
+			return ScopeRule{}, ErrRecordNotFound
+		}
+		return ScopeRule{}, ErrCompanyScopeNotPending
+	}
+	var r ScopeRule
+	if err := tx.QueryRow(`
+SELECT id, company_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), raw, state, COALESCE(reason,'')
+FROM company_scope WHERE id=$1 AND company_id=$2`, scopeID, companyID).
+		Scan(&r.ID, &r.CompanyID, &r.Kind, &r.Domain, &r.Net, &r.Value, &r.Raw, &r.State, &r.Reason); err != nil {
+		return ScopeRule{}, err
+	}
+	if state == StateScopeApproved {
+		if _, err := recomputeAttributionTx(tx); err != nil {
+			return ScopeRule{}, fmt.Errorf("重新计算企业归属失败: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return ScopeRule{}, err
+	}
+	return r, nil
 }
 
 // AddScope parses and inserts scope lines for a company, then reattributes assets.
@@ -341,6 +399,20 @@ func (s *CompanyStore) AddScopeInputs(companyID int64, inputs []ScopeInput, reas
 func (s *CompanyStore) AddScopeInputsChecked(companyID int64, inputs []ScopeInput, reason string) (
 	added, skipped, invalid int, validationErrors []string, err error,
 ) {
+	return s.addScopeInputsChecked(companyID, inputs, reason, StateScopeApproved)
+}
+
+// AddScopeInputsPending 是 Agent 提交企业范围的入口：先落 pending，不参与资产归属，
+// 等运营者在企业页批准后才生效。
+func (s *CompanyStore) AddScopeInputsPending(companyID int64, inputs []ScopeInput, reason string) (
+	added, skipped, invalid int, validationErrors []string, err error,
+) {
+	return s.addScopeInputsChecked(companyID, inputs, reason, StateScopePending)
+}
+
+func (s *CompanyStore) addScopeInputsChecked(companyID int64, inputs []ScopeInput, reason, state string) (
+	added, skipped, invalid int, validationErrors []string, err error,
+) {
 	if err := ValidateCompanyScopeInputBounds(inputs); err != nil {
 		return 0, 0, 0, nil, err
 	}
@@ -365,7 +437,7 @@ func (s *CompanyStore) AddScopeInputsChecked(companyID int64, inputs []ScopeInpu
 		}
 		return 0, 0, invalid, errors, nil
 	}
-	added, skipped, needsAttribution, err := insertScopeRulesTx(tx, companyID, rules, reason)
+	added, skipped, needsAttribution, err := insertScopeRulesTx(tx, companyID, rules, reason, state)
 	if err != nil {
 		return 0, 0, invalid, errors, err
 	}
@@ -428,11 +500,14 @@ func lockCompanyScopeMutation(tx *sql.Tx) error {
 	return err
 }
 
-func insertScopeRulesTx(tx *sql.Tx, companyID int64, rules []ParsedScope, reason string) (
+func insertScopeRulesTx(tx *sql.Tx, companyID int64, rules []ParsedScope, reason, state string) (
 	added, skipped int, needsAttribution bool, err error,
 ) {
+	if state == "" {
+		state = StateScopeApproved
+	}
 	for _, rule := range rules {
-		inserted, insertErr := insertScopeRuleTx(tx, companyID, rule, reason)
+		inserted, insertErr := insertScopeRuleTx(tx, companyID, rule, reason, state)
 		if insertErr != nil {
 			return 0, 0, false, insertErr
 		}
@@ -441,34 +516,38 @@ func insertScopeRulesTx(tx *sql.Tx, companyID int64, rules []ParsedScope, reason
 			continue
 		}
 		added++
-		needsAttribution = needsAttribution || rule.Kind != "keyword"
+		// pending/rejected 范围不参与资产归属，只有 approved 才需要重算。
+		needsAttribution = needsAttribution || (state == StateScopeApproved && rule.Kind != "keyword")
 	}
 	return added, skipped, needsAttribution, nil
 }
 
 // insertScopeRuleTx inserts a scope rule. inserted=false means a duplicate was
 // ignored by ON CONFLICT, not an error.
-func insertScopeRuleTx(tx *sql.Tx, companyID int64, rule ParsedScope, reason string) (inserted bool, err error) {
+func insertScopeRuleTx(tx *sql.Tx, companyID int64, rule ParsedScope, reason, state string) (inserted bool, err error) {
+	if state == "" {
+		state = StateScopeApproved
+	}
 	var res interface{ RowsAffected() (int64, error) }
 	switch rule.Kind {
 	case "domain":
 		res, err = tx.Exec(`
-INSERT INTO company_scope(company_id, kind, domain, raw, reason)
-VALUES ($1, 'domain', $2, $3, $4)
+INSERT INTO company_scope(company_id, kind, domain, raw, reason, state)
+VALUES ($1, 'domain', $2, $3, $4, $5)
 ON CONFLICT ON CONSTRAINT uq_sv2_domain DO NOTHING`,
-			companyID, rule.Domain, rule.Raw, reason)
+			companyID, rule.Domain, rule.Raw, reason, state)
 	case "ip", "cidr":
 		res, err = tx.Exec(`
-INSERT INTO company_scope(company_id, kind, net, raw, reason)
-VALUES ($1, $2, $3::cidr, $4, $5)
+INSERT INTO company_scope(company_id, kind, net, raw, reason, state)
+VALUES ($1, $2, $3::cidr, $4, $5, $6)
 ON CONFLICT ON CONSTRAINT uq_sv2_net DO NOTHING`,
-			companyID, rule.Kind, rule.Net, rule.Raw, reason)
+			companyID, rule.Kind, rule.Net, rule.Raw, reason, state)
 	case "icp", "keyword":
 		res, err = tx.Exec(`
-INSERT INTO company_scope(company_id, kind, value, raw, reason)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO company_scope(company_id, kind, value, raw, reason, state)
+VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (company_id, kind, value) WHERE kind IN ('icp','keyword') DO NOTHING`,
-			companyID, rule.Kind, rule.Value, rule.Raw, reason)
+			companyID, rule.Kind, rule.Value, rule.Raw, reason, state)
 	default:
 		return false, fmt.Errorf("unsupported company scope kind %q", rule.Kind)
 	}
@@ -518,7 +597,7 @@ WHERE company_source = 'scope'`); err != nil {
 WITH matched AS (
     SELECT DISTINCT ON (a.id) a.id AS asset_id, cs.company_id
     FROM assets a
-    JOIN company_scope cs ON cs.kind = 'domain' AND a.root_domain = cs.domain
+    JOIN company_scope cs ON cs.kind = 'domain' AND cs.state='approved' AND a.root_domain = cs.domain
     WHERE a.company_id IS NULL
       AND a.type IN ('root_domain','subdomain','service','endpoint')
       AND a.root_domain IS NOT NULL
@@ -536,7 +615,7 @@ WHERE a.id = matched.asset_id`); err != nil {
 WITH matched AS (
     SELECT DISTINCT ON (a.id) a.id AS asset_id, cs.company_id
     FROM assets a
-    JOIN company_scope cs ON cs.kind IN ('ip','cidr') AND cs.net >>= try_inet(a.ip)
+    JOIN company_scope cs ON cs.kind IN ('ip','cidr') AND cs.state='approved' AND cs.net >>= try_inet(a.ip)
     WHERE a.company_id IS NULL
       AND a.type IN ('ip','subdomain','service','endpoint')
       AND a.ip IS NOT NULL
@@ -554,7 +633,7 @@ WHERE a.id = matched.asset_id`); err != nil {
 WITH matched AS (
     SELECT DISTINCT ON (a.id) a.id AS asset_id, cs.company_id
     FROM assets a
-    JOIN company_scope cs ON cs.kind = 'icp'
+    JOIN company_scope cs ON cs.kind = 'icp' AND cs.state='approved'
       AND (
         lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = cs.value
         OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = cs.value
@@ -690,7 +769,7 @@ func (s *CompanyStore) UpdateScopeInputsChecked(companyID int64, inputs []ScopeI
 	if _, err := tx.Exec(`DELETE FROM company_scope WHERE company_id = $1`, companyID); err != nil {
 		return 0, invalid, errs, err
 	}
-	added, _, _, err = insertScopeRulesTx(tx, companyID, rules, reason)
+	added, _, _, err = insertScopeRulesTx(tx, companyID, rules, reason, StateScopeApproved)
 	if err != nil {
 		return 0, invalid, errs, err
 	}
@@ -729,6 +808,7 @@ func resolveCompanyWithICP(q companyScopeQueryer, rootDomain, ipStr, icp string)
 		err := q.QueryRow(`
 SELECT company_id FROM company_scope
 WHERE kind = 'domain'
+  AND state='approved'
   AND domain = $1
 ORDER BY length(domain) DESC, company_id
 LIMIT 1`, rootDomain).Scan(&cid)
@@ -745,6 +825,7 @@ LIMIT 1`, rootDomain).Scan(&cid)
 			err := q.QueryRow(`
 SELECT company_id FROM company_scope
 WHERE kind IN ('ip','cidr')
+  AND state='approved'
   AND net >>= $1::inet
 ORDER BY masklen(net) DESC, company_id
 LIMIT 1`, ipStr).Scan(&cid)
@@ -760,7 +841,8 @@ LIMIT 1`, ipStr).Scan(&cid)
 		var cid int64
 		err := q.QueryRow(`
 SELECT company_id FROM company_scope
-WHERE kind = 'icp' AND value = $1
+WHERE kind = 'icp'
+  AND state='approved' AND value = $1
 ORDER BY company_id
 LIMIT 1`, normalized).Scan(&cid)
 		if err == nil {

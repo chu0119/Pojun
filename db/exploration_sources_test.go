@@ -356,13 +356,13 @@ func TestTaskAssetContextUsesDirectSourceScopeAndAnchors(t *testing.T) {
 		_ = d.DeleteTask(grand.ID)
 		_, _ = assets.DeleteByIDs([]int64{sourceTestedID, sourceUntestedID, sourceAnchoredOnlyID, grandID})
 	})
-	if _, err := assets.AddAgentScope(source.ID, "root_domain", sourceTestedDomain, "test", "agent"); err != nil {
+	if _, err := assets.AddAgentScope(source.ID, "root_domain", sourceTestedDomain, "test", "manual"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := assets.AddAgentScope(source.ID, "root_domain", sourceUntestedDomain, "test", "agent"); err != nil {
+	if _, err := assets.AddAgentScope(source.ID, "root_domain", sourceUntestedDomain, "test", "manual"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := assets.AddAgentScope(grand.ID, "root_domain", grandDomain, "test", "agent"); err != nil {
+	if _, err := assets.AddAgentScope(grand.ID, "root_domain", grandDomain, "test", "manual"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.Exploration(source.ExplorationID).AddNode(KindFact, map[string]any{"summary": "tested source asset"}, 0, "confirmed", "worker", []int64{sourceTestedID}); err != nil {
@@ -386,8 +386,8 @@ func TestTaskAssetContextUsesDirectSourceScopeAndAnchors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cov.Denominator != 3 || cov.Tested != 2 {
-		t.Fatalf("combined coverage: %+v", cov)
+	if cov.Denominator != 2 || cov.Tested != 1 {
+		t.Fatalf("combined coverage (anchors outside scope excluded): %+v", cov)
 	}
 	untested, total, err := assets.ListUntestedAssetsWithSources(current.ID, "", 10, 0)
 	if err != nil {
@@ -404,7 +404,7 @@ func TestTaskAssetContextUsesDirectSourceScopeAndAnchors(t *testing.T) {
 	for _, host := range hosts {
 		hostSet[host] = true
 	}
-	if !hostSet[sourceTestedDomain] || !hostSet[sourceUntestedDomain] || !hostSet[sourceAnchoredOnlyDomain] || hostSet[grandDomain] {
+	if !hostSet[sourceTestedDomain] || !hostSet[sourceUntestedDomain] || hostSet[sourceAnchoredOnlyDomain] || hostSet[grandDomain] {
 		t.Fatalf("direct source hosts only: %v", hosts)
 	}
 	refs, err := d.Exploration(current.ExplorationID).AssetRefsWithSources(sourceAnchoredOnlyID)
@@ -422,10 +422,10 @@ func TestTaskAssetContextUsesDirectSourceScopeAndAnchors(t *testing.T) {
 	seenAnchoredOnly := false
 	for _, node := range graph.Nodes {
 		if node.AssetID == sourceAnchoredOnlyID {
-			seenAnchoredOnly = node.Tested && node.InScope
+			seenAnchoredOnly = true
 		}
 	}
-	if !seenAnchoredOnly {
-		t.Fatalf("anchored-only source asset missing from coverage graph: %+v", graph.Nodes)
+	if seenAnchoredOnly {
+		t.Fatalf("out-of-scope anchored asset leaked into coverage graph: %+v", graph.Nodes)
 	}
 }

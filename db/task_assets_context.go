@@ -21,6 +21,19 @@ context_tasks AS (
   WHERE relation.task_id=$1
 )`
 
+// assetScopeMembershipSQL 是「资产 a 是否落在范围 ts 内」的统一谓词。
+// 依赖别名 a（assets）与 ts（task_scope）；供闸 3 的锚点过滤复用，
+// 改动时与 contextCoverageCTE 的主分支保持同一口径。
+const assetScopeMembershipSQL = `
+       (ts.kind='company'     AND a.company_id = ts.company_id)
+    OR (ts.kind='root_domain' AND a.root_domain = ts.domain)
+    OR (ts.kind='subdomain'   AND a.domain = ts.domain)
+    OR (ts.kind IN ('ip','cidr') AND (ts.net >>= try_inet(a.ip) OR ts.net >>= try_inet(a.domain)))
+    OR (ts.kind='icp' AND (
+         lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
+         OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
+       ))`
+
 const contextCoverageCTE = directTaskContextCTE + `,
 target AS (
   SELECT DISTINCT a.id, a.type,
@@ -35,7 +48,7 @@ target AS (
          lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
          OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
        ))
-  )
+  ) AND ts.state IN ('approved','coverage')
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
 	UNION
 	SELECT a.id, a.type,
@@ -44,6 +57,18 @@ target AS (
 	JOIN exploration_anchors ea ON ea.asset_id=a.id
 	JOIN exploration_nodes en ON en.id=ea.node_id
 	JOIN context_tasks ctx ON ctx.exploration_id=en.exploration_id
+	-- 闸 3（S2）：锚点只表示「观察到过」，不是授权。覆盖/上下文/未测资产
+	-- 的锚点分支必须再按 context 任务的 scope 过滤，否则外部资产会经锚点
+	-- 混进本任务的分母与上下文；该任务完全没有范围行（老任务）时兼容放行。
+	WHERE NOT EXISTS (
+	    SELECT 1 FROM task_scope ts0
+	    WHERE ts0.task_id=ctx.task_id AND ts0.state IN ('approved','coverage')
+	  )
+	  OR EXISTS (
+	    SELECT 1 FROM task_scope ts
+	    WHERE ts.task_id=ctx.task_id AND ts.state IN ('approved','coverage')
+	      AND (` + assetScopeMembershipSQL + `)
+	  )
 ),
 tested AS (
   SELECT DISTINCT ea.asset_id
@@ -84,7 +109,7 @@ target AS (
          lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
          OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
        ))
-  )
+  ) AND ts.state IN ('approved','coverage')
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
 )`
 
@@ -93,7 +118,7 @@ target AS (
 func (s *AssetStore) ListTaskScopeWithSources(taskID int64) ([]TaskScope, error) {
 	rows, err := s.db.Query(`WITH `+directTaskContextCTE+`
 SELECT ts.id, ts.task_id, ts.kind, COALESCE(ts.company_id,0), COALESCE(c.name,''), COALESCE(ts.domain,''),
-       COALESCE(ts.net::text,''), COALESCE(ts.value,''), ts.source, COALESCE(ts.reason,'')
+       COALESCE(ts.net::text,''), COALESCE(ts.value,''), ts.source, ts.state, COALESCE(ts.reason,'')
 FROM task_scope ts
 JOIN context_tasks ctx ON ctx.task_id=ts.task_id
 LEFT JOIN companies c ON c.id=ts.company_id
@@ -106,7 +131,7 @@ ORDER BY CASE WHEN ts.task_id=$1 THEN 0 ELSE 1 END, ts.id`, taskID)
 	for rows.Next() {
 		var scope TaskScope
 		var companyID int64
-		if err := rows.Scan(&scope.ID, &scope.TaskID, &scope.Kind, &companyID, &scope.CompanyName, &scope.Domain, &scope.Net, &scope.Value, &scope.Source, &scope.Reason); err != nil {
+		if err := rows.Scan(&scope.ID, &scope.TaskID, &scope.Kind, &companyID, &scope.CompanyName, &scope.Domain, &scope.Net, &scope.Value, &scope.Source, &scope.State, &scope.Reason); err != nil {
 			return nil, err
 		}
 		if companyID > 0 {
@@ -123,7 +148,8 @@ ORDER BY CASE WHEN ts.task_id=$1 THEN 0 ELSE 1 END, ts.id`, taskID)
 func (s *AssetStore) TaskCoverageWithSources(taskID int64) (*Coverage, error) {
 	cov := &Coverage{ByType: []CoverageByType{}}
 	_ = s.db.QueryRow(`WITH `+directTaskContextCTE+`
-SELECT count(*) FROM task_scope ts JOIN context_tasks ctx ON ctx.task_id=ts.task_id`, taskID).Scan(&cov.ScopeRows)
+SELECT count(*) FROM task_scope ts JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+WHERE ts.state IN ('approved','coverage')`, taskID).Scan(&cov.ScopeRows)
 	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
 SELECT target.type, count(*) AS total,
        count(*) FILTER (WHERE target.id IN (SELECT asset_id FROM tested)) AS tested
@@ -215,11 +241,36 @@ context_assets AS (
   SELECT DISTINCT a.id
   FROM assets a
   WHERE EXISTS (SELECT 1 FROM context_tasks ctx WHERE ctx.task_id=ANY(a.task_ids))
+    -- 闸 3：历史 task_ids 可能含越界链接，按该任务的 scope 再过滤一次；
+    -- 该任务完全没有范围行（老任务）时保持兼容放行。
+    AND (
+      NOT EXISTS (
+        SELECT 1 FROM context_tasks ctx
+        JOIN task_scope ts0 ON ts0.task_id=ctx.task_id
+        WHERE ctx.task_id=ANY(a.task_ids) AND ts0.state IN ('approved','coverage')
+      )
+      OR EXISTS (
+        SELECT 1 FROM context_tasks ctx
+        JOIN task_scope ts ON ts.task_id=ctx.task_id
+        WHERE ctx.task_id=ANY(a.task_ids) AND ts.state IN ('approved','coverage')
+          AND (`+assetScopeMembershipSQL+`)
+      )
+    )
   UNION
   SELECT ea.asset_id
   FROM exploration_anchors ea
+  JOIN assets a ON a.id=ea.asset_id
   JOIN exploration_nodes en ON en.id=ea.node_id
   JOIN context_tasks ctx ON ctx.exploration_id=en.exploration_id
+  WHERE NOT EXISTS (
+      SELECT 1 FROM task_scope ts0
+      WHERE ts0.task_id=ctx.task_id AND ts0.state IN ('approved','coverage')
+    )
+    OR EXISTS (
+      SELECT 1 FROM task_scope ts
+      WHERE ts.task_id=ctx.task_id AND ts.state IN ('approved','coverage')
+        AND (`+assetScopeMembershipSQL+`)
+    )
   UNION
   SELECT DISTINCT a.id
   FROM assets a
@@ -232,7 +283,7 @@ context_assets AS (
          lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
          OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
        ))
-  )
+  ) AND ts.state IN ('approved','coverage')
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
 )
 SELECT COALESCE(a.domain,''), COALESCE(a.ip,''), COALESCE(a.url,'')

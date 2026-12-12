@@ -27,6 +27,7 @@ import type {
   ChatAttachment,
   CommandRecord,
   Company,
+  ScopeRow,
   CompanyScopeMutation,
   CompanyScopeRule,
   Conversation,
@@ -128,6 +129,7 @@ import type {
   TaskProgramProfileResponse,
   TaskNode,
   TaskScopeRow,
+  TaskQuarantineRow,
   TaskTemplate,
   TokenTotal,
   TokenUsage,
@@ -636,6 +638,14 @@ export const api = {
     post<TaskScopeRow>(`/tasks/${id}/scope`, { kind, value, reason }),
   // 删除本任务的一条测试范围。
   deleteTaskScope: (id: string, scopeId: number) => del<{ ok: boolean }>(`/tasks/${id}/scope/${scopeId}`),
+  // S1：批准/拒绝 agent 申请的范围（仅 pending 行可流转）。
+  approveTaskScope: (id: string, scopeId: number) =>
+    post<TaskScopeRow>(`/tasks/${id}/scope/${scopeId}/approve`, {}),
+  rejectTaskScope: (id: string, scopeId: number) =>
+    post<TaskScopeRow>(`/tasks/${id}/scope/${scopeId}/reject`, {}),
+  /** S1b：越界资产隔离区 */
+  taskQuarantine: (id: string) => get<{ quarantine: TaskQuarantineRow[] }>(`/tasks/${id}/quarantine`),
+  dismissTaskQuarantine: (id: string, qid: number) => del<{ ok: boolean }>(`/tasks/${id}/quarantine/${qid}`),
   // 某资产在本任务里关联的意图 / 事实 / 发现（覆盖图节点抽屉用）。
   taskAssetRefs: (id: string, assetId: number) => get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?asset_id=${assetId}`),
 
@@ -738,6 +748,10 @@ export const api = {
       reason,
       reset: true,
     }),
+  approveCompanyScope: (id: number, scopeId: number) =>
+    post<ScopeRow>(`/companies/${id}/scope/${scopeId}/approve`, {}),
+  rejectCompanyScope: (id: number, scopeId: number) =>
+    post<ScopeRow>(`/companies/${id}/scope/${scopeId}/reject`, {}),
   deleteCompany: (id: number, deleteAssets = false) =>
     http<{ deleted: number; assets_deleted: number }>(`/companies/${id}`, {
       method: "DELETE",

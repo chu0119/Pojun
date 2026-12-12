@@ -85,6 +85,10 @@ func TestUntestedAssetsOrdering(t *testing.T) {
 			t.Fatalf("upsert %s: %v", u, err)
 		}
 	}
+	// S0：自动扩范围只认运营者基线，测试先把 ord.example.com 设为 manual 范围。
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, domain, source) VALUES ($1,'root_domain','ord.example.com','manual')`, taskID); err != nil {
+		t.Fatalf("seed manual scope: %v", err)
+	}
 	if err := as.AddAutoScope(taskID, "subdomain", "ord.example.com", "", ""); err != nil {
 		t.Fatalf("add scope: %v", err)
 	}

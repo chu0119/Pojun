@@ -211,6 +211,40 @@ func (s *AssetStore) ListAssetInterceptRules() ([]AssetInterceptRule, error) {
 	return s.db.ListAssetInterceptRules()
 }
 
+// gateRules assembles the effective rules for one task: global ∪ task block,
+// and the task-level allow list. Both CheckAssetsIntercept (by id) and
+// CheckAssetCandidatesIntercept (pre-insert coordinates) use this so the
+// 「先拦截后允许」 semantics never diverge.
+func (s *AssetStore) gateRules(taskID int64) (block, allow []AssetInterceptRule, err error) {
+	blockRules, err := s.db.ListAssetInterceptRules()
+	if err != nil {
+		return nil, nil, err
+	}
+	if taskID > 0 {
+		tb, ta, err := s.TaskInterceptRulesSplit(taskID)
+		if err != nil {
+			return nil, nil, err
+		}
+		blockRules = append(blockRules, tb...)
+		allow = ta
+	}
+	return blockRules, allow, nil
+}
+
+// CheckAssetCandidatesIntercept 在资产尚未入库时按坐标做闸门判定，
+// 供 insert_assets / discovery_ingest 这类「先校验后写」的入口使用。
+func (s *AssetStore) CheckAssetCandidatesIntercept(taskID int64, domains, ips, urls []string) (bool, string, error) {
+	blockRules, allowRules, err := s.gateRules(taskID)
+	if err != nil {
+		return false, "", err
+	}
+	if len(blockRules) == 0 && !hasEnabledRule(allowRules) {
+		return true, "", nil // 既无拦截规则、也无启用的允许规则 → 全部放行
+	}
+	d := EvaluateAssetGate(blockRules, allowRules, domains, ips, urls)
+	return d.Allowed, d.Reason, nil
+}
+
 // CheckAssetsIntercept 按 id 载入资产，逐个执行「先拦截后允许」闸门判定，返回所有
 // 被拒的资产。拦截规则 = 全局 ∪ 任务级 block；允许规则 = 任务级 allow（仅本任务）。
 // 无 id 时快速返回。用全局 GetByIDs（不受任务范围过滤）以保证拦截不被 scope 削弱。
@@ -218,18 +252,9 @@ func (s *AssetStore) CheckAssetsIntercept(taskID int64, ids []int64) ([]AssetInt
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	blockRules, err := s.db.ListAssetInterceptRules()
+	blockRules, allowRules, err := s.gateRules(taskID)
 	if err != nil {
 		return nil, err
-	}
-	var allowRules []AssetInterceptRule
-	if taskID > 0 {
-		tb, ta, err := s.TaskInterceptRulesSplit(taskID)
-		if err != nil {
-			return nil, err
-		}
-		blockRules = append(blockRules, tb...)
-		allowRules = ta
 	}
 	// 既无拦截规则、也无启用的允许规则 → 无需判定，全部放行。
 	if len(blockRules) == 0 && !hasEnabledRule(allowRules) {

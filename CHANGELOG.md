@@ -4,7 +4,59 @@
 
 ## [Unreleased]
 
-## [0.4.133] - 2026-12-08
+## [0.4.134] - 2026-12-13
+
+### 安全：范围控制 S 系列（内部版 S0–S2a 下放）+ IP 出口 P0
+
+把「智能体写的范围不等于授权」做成运行时硬边界。四道闸全部落地，授权只来自运营者。
+
+**范围状态模型（S1a）**：`task_scope.state` 四态——`approved`（授权）/`pending`
+（Agent 申请待批）/`coverage`（自动发现，只算覆盖统计）/`rejected`（已拒绝）。
+存量行默认 `approved` 不追溯撤销；升级后 Agent 新申请一律 `pending`，
+**批准前不进入授权基线、不参与连接放行**。goals 第 0 轮从任务描述提取的范围按
+`manual` 直接批准（它来自用户输入，不是 Agent 自主扩范围）。任务详情「测试范围」
+卡片显示状态并支持「批准 / 拒绝」（`POST /api/tasks/{id}/scope/{sid}/approve|reject`，
+仅 pending 可流转，409/404 区分）；拒绝后同值再次申请直接报错。
+
+**公司范围审批（S1b）**：`company_scope.state` 同模型；`add_company_scope` 落
+`pending` 并返回 `approval_pending`，未批准不参与资产归属；企业页可批准/拒绝
+（批准后同一事务内重算企业归属）。
+
+**范围默认收紧（S0）**：自动扩范围只认运营者已批准的基线（同根域/网段内），
+company 行不再放行任意域名、无网段不再放行任意 IP；`AddAgentScope` 拒绝公共后缀
+（`com`/`github.io` 等）与过宽网段（公网 IPv4 ≥/16、私网 ≥/8、IPv6 ≥/32）。
+worker 提示词与 goals 提示词改为「范围外目标（含 CNAME、跳转、外链新域）先申请再动手」。
+
+**请求前硬拦截（S0/S2）**：`http_request`/`session_login` 发送**之前**判
+`ScopeAllowsHost`，越界直接返回 `[scope_blocked]`，请求不打到目标；查询失败按
+范围外拒绝（fail-closed）。每次拦截记入越界台账。
+
+**写回与入库收紧（S0/S1b）**：`scopeGuardError` 恢复硬守卫——fact/finding 锚点
+只能是自有范围资产（继承范围默认只读，`scope_inherit_writes` 才放行），查询失败
+拒绝写入；放行的跨任务来源资产仍带归因提示。`insert_assets`/`add_intent` 写前过
+资产拦截闸门与已批准范围判定：命中 `.gov/.edu` 等规则不落库不派发；越界资产仍登记
+为全局资产但**不挂到任务**，改入隔离区 `task_asset_quarantine`（任务页「范围外资产」
+卡片可查看/移除）。
+
+**锚点语义收紧 + 越界记账（S2a）**：`exploration_anchors` 只表示「观察到过」，
+不再当授权——覆盖度/未测资产/主机候选的锚点分支统一按已批准/覆盖范围过滤（老任务
+无范围行时兼容放行）。新增 `scope_violations` 越界台账（http_scope/asset_quarantine/
+intent_anchor），`GET /api/tasks/{id}/scope-violations` 返回最近记录与 24h 计数，
+graph_overview 出现「越界尝试=N（方向错误）」提醒 planner 纠偏。
+
+**IP 出口 P0**：删除启动时「本机 Clash 自动接管」（`proxypool_auto_local` 已移除，
+出口只能是运营者明确添加的线路，页面「检测本机代理」保留）；代理池**已配置**但全部
+线路不可用时，无论是否严格出口都失败关闭（MITM 上游与工具出口统一 `pool-block`，
+真实 IP 不再静默直连）；健康检查保持测出口 IP（ipify），回显解析支持 IPv4/IPv6/JSON。
+
+**顺带修复**：`ParseScopeInput` 对 kind=ip 接受同义主机掩码 CIDR（/32、/128）——
+目标清单与重跑还原按 Net 回填单 IP 时不再整批失败；退役意图理由引用平台范围拒绝
+标记（`[scope_blocked]` 等）时按前提失效接受。
+
+移植自内部版 v0.12.40–v0.12.44（S0=9d7ffa9e / S1a=8e4fa9c7 / S1b=1e453733 /
+S2a=469ce3de），适配公开版底座：跨任务出口闸（`scope_egress_gate`）为内部版
+独立功能，未随本批下放，后续单独评估。
+
 
 ## [0.4.133] - 2026-12-08
 

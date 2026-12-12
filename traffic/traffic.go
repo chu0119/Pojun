@@ -271,7 +271,10 @@ func Open(dir, addr string) (*Traffic, error) {
 				t.storeLastPick(hostOnly(req.Host), u.String())
 				return u, nil
 			}
-			if t.strictEgress.Load() && pool.Configured() {
+			// P0：只要池「已配置」（哪怕全部熔断），不再静默直连——已配置却失效，
+			// 说明运营者要求走出口，失败关闭比泄露真实 IP 正确。仅当运维显式选择
+			// 「直连但仍录制」时才放行直连。
+			if pool.Configured() {
 				if t.directRecordFallback.Load() {
 					// 运维显式选择「直连但仍录制」：牺牲真实 IP 隐藏，换取流量证据不断档。
 					return nil, nil

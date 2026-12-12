@@ -240,6 +240,54 @@ func (s *Server) addCompanyScope(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
+// S1b：企业范围审批（仅 pending 可流转）。批准后重算资产归属。
+func (s *Server) companyScopeApprove(w http.ResponseWriter, r *http.Request) {
+	s.companyScopeSetState(w, r, db.StateScopeApproved)
+}
+
+func (s *Server) companyScopeReject(w http.ResponseWriter, r *http.Request) {
+	s.companyScopeSetState(w, r, db.StateScopeRejected)
+}
+
+func (s *Server) companyScopeSetState(w http.ResponseWriter, r *http.Request, state string) {
+	if rejectMalformedActionBody(w, r) {
+		return
+	}
+	cs := s.companyStore()
+	if cs == nil {
+		writeErr(w, 503, "database unavailable")
+		return
+	}
+	companyID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "invalid company id")
+		return
+	}
+	scopeID, err := strconv.ParseInt(r.PathValue("sid"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "invalid scope id")
+		return
+	}
+	rule, err := cs.SetScopeState(companyID, scopeID, state, "operator")
+	if errors.Is(err, db.ErrRecordNotFound) {
+		writeErr(w, http.StatusNotFound, "company scope not found")
+		return
+	}
+	if errors.Is(err, db.ErrCompanyScopeNotPending) {
+		writeErr(w, http.StatusConflict, "该企业范围不在待审批状态（可能已批准或已拒绝）")
+		return
+	}
+	if errors.Is(err, db.ErrCompanyNotFound) {
+		writeErr(w, http.StatusNotFound, "company not found")
+		return
+	}
+	if err != nil {
+		writeInternalError(w, "api", err)
+		return
+	}
+	writeJSON(w, 200, rule)
+}
+
 // =====================================================================
 // DELETE /api/companies/{id}
 // =====================================================================

@@ -37,7 +37,7 @@ own_scope_assets AS (
          lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
          OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
        ))
-  )
+  ) AND ts.state='approved'
   WHERE ts.task_id=$1
 )`
 
@@ -55,7 +55,7 @@ source_scope_assets AS (
          lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
          OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
        ))
-  )
+  ) AND ts.state='approved'
   JOIN task_relations relation ON relation.source_task_id = ts.task_id
   WHERE relation.task_id=$1
 )`

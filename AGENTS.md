@@ -37,7 +37,9 @@ POJUN_SKIP_FRONTEND=1 POJUN_SKIP_NPM_CI=1 POJUN_COMPRESS=0 POJUN_PACKAGE=0 \
 
 - **已知负载性 flaky**（单跑必过，全量偶发，勿当回归）：
   `TestChatMentionWorkerReceivesServerDetails`、`TestNotifyDigestSegmentsAndDefersRemainder`（共享库脏数据）、
-  `TestChatUnavailableReasonDistinguishesStates`（Windows TempDir 清理竞态）。
+  `TestChatUnavailableReasonDistinguishesStates`（Windows TempDir 清理竞态）、
+  `TestFindingTrafficAPIAndExport`、`TestFindingTrafficArchiveV3RoundTripAndRetry`、
+  `TestTrafficRetentionStatusEndpoint`（Windows 下 traffic 索引句柄未释放，TempDir 清理 unlinkat 报 directory is not empty）。
 - **判定法**：`go test ./server/ -run <name> -count=1` 单跑，过 = 环境问题。
 - **Windows 特有**：`evidence` 目录 fsync 已做 GOOS 分支；不要引入依赖目录 fsync 的新代码。
 
@@ -67,6 +69,28 @@ POJUN_SKIP_FRONTEND=1 POJUN_SKIP_NPM_CI=1 POJUN_COMPRESS=0 POJUN_PACKAGE=0 \
   `router.replace`（v0.3.88 根路由修复先例）。
 - **纯读工具用 readTool/readExpTool**：writeTool 会丢 ReadOnly/Concurrent 标记，被调度串行化。
 - **不要在对话/报告里写**：FOFA key、LLM API key、任何密码明文——凭据只进运行时配置。
+- **范围控制 S 系列（v0.4.134，内部版下放）的不变量**——改这些入口时必须成对维持，
+  否则会把「智能体自授权」的口子重新撕开：
+  - 两个硬谓词：**授权** = `state='approved' AND source<>'auto'`；**覆盖** =
+    `state IN ('approved','coverage')`。`loadScopeBaseline`/`ScopeAllowsHost`/
+    `ClassifyAssetsForTask`/`CandidatesInApprovedScope` 只认授权谓词。
+  - `AddAgentScope(source="agent")` 落 `pending`（批准前不放行）；只有 goals 拆解
+    （`scopeSource="manual"`）与运营者 UI 直接 approved。拒绝公共后缀与过宽网段。
+  - `http_request`/`session_login` 发送**前**判范围（`targetScopeError`），
+    查询失败 fail-closed；拦截记 `scope_violations`（best-effort，不阻断拦截）。
+  - `scopeGuardError` 是硬守卫（fail-closed）：fact/finding 锚点只能自有范围资产；
+    `scopeWarning` 是放行后的归因提示，两者都要接。
+  - `insert_assets` 写前过 `CheckAssetCandidatesIntercept` + `CandidatesInApprovedScope`：
+    拦截命中不落库；越界资产全局登记 + 隔离区（不挂任务）。
+  - 自动扩范围（`AddAutoScope`）只认运营者基线；无基线的老任务
+    `CandidatesInApprovedScope`/锚点过滤保持兼容放行（`hasScope=false`）。
+  - IP 出口 P0：代理池「已配置但全部熔断」必须失败关闭（traffic 上游回调与
+    `Manager.ProxyAddr` 两处都要）；启动时不再自动接管本机 Clash 端口。
+  - 守门测试：`db/task_scope_s0_test.go`、`db/task_scope_s1_test.go`、
+    `db/company_scope_state_test.go`、`db/task_asset_quarantine_test.go`、
+    `db/scope_violations_test.go`、`agent/scope_s0_test.go`、`agent/scope_s1b_test.go`、
+    `agent/scope_s2_test.go`、`server/assets_scope_test.go`、`server/proxypool_test.go`
+    的 `TestExtractExitIPV4AndV6`。
 
 ## 5. 目录速览
 

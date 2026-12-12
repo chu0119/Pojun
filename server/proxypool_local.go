@@ -15,7 +15,6 @@ package server
 import (
 	"context"
 	"fmt"
-	"log"
 	"net"
 	"net/http"
 	"sort"
@@ -29,7 +28,6 @@ import (
 
 const (
 	settingProxyLocalPorts = "proxypool_local_ports" // 逗号分隔，覆盖默认探测端口
-	settingProxyAutoLocal  = "proxypool_auto_local"  // 默认 true：池不可用时自动接管本机 Clash
 )
 
 var defaultLocalProxyPorts = []int{7890, 7891, 7897, 7898, 7899, 1080, 10808, 10809, 12500, 2080, 8889, 9090}
@@ -205,70 +203,6 @@ func (s *Server) applyDetectedLocalProxies(ctx context.Context, cands []localPro
 		s.m.persistProxyBreaks()
 	}
 	return added, nil
-}
-
-// autoDetectLocalProxyForManager 在启动时调用：池为空或全部熔断时，自动把
-// 第一个可用本机 Clash 端口加入池。可在设置里用 proxypool_auto_local=false 关闭。
-func autoDetectLocalProxyForManager(ctx context.Context, m *Manager) {
-	if m == nil || m.pg == nil || m.traffic == nil {
-		return
-	}
-	if v, ok, err := m.pg.GetSetting(settingProxyAutoLocal); err == nil && ok {
-		v = strings.ToLower(strings.TrimSpace(v))
-		if v == "false" || v == "0" || v == "off" || v == "no" {
-			return
-		}
-	}
-	st := loadProxyPoolState(m.pg)
-	if !st.Enabled {
-		return
-	}
-	if m.traffic.ProxyPoolAvailable() > 0 {
-		return
-	}
-	// 把 global_proxy 如果是回环端口也纳入候选。
-	extra := []int{}
-	if gp, ok, _ := m.pg.GetSetting(settingGlobalProxy); ok {
-		if u, err := traffic.ValidateProxyURL(gp); err == nil && isLoopbackHost(u.Hostname()) {
-			if p, err := strconv.Atoi(u.Port()); err == nil {
-				extra = append(extra, p)
-			}
-		}
-	}
-	// 平台自管内核的端口是随机分配的，默认端口列表不可能覆盖；不带上它，
-	// 「检测本机代理」会对着正在运行的 mihomo 报「没有发现可用端口」。
-	managedPort := managedMihomoPort(m)
-	if managedPort > 0 {
-		extra = append(extra, managedPort)
-	}
-	cands := detectLocalProxyCandidates(ctx, m.pg, extra, "")
-	markCandidateSource(cands, managedPort, "mihomo-managed")
-	added := addLocalCandidates(st, cands, "")
-	if added == 0 {
-		return
-	}
-	if err := m.traffic.SetProxyPool(st.Entries, st.Strategy); err != nil {
-		return
-	}
-	if err := saveProxyPoolState(m.pg, *st); err != nil {
-		return
-	}
-	for _, c := range cands {
-		if c.OK {
-			m.traffic.ProxyPoolClearBreak(c.URL)
-		}
-	}
-	m.persistProxyBreaks()
-	// 日志只写端口/数量，不写 URL（URL 可能带凭据）。
-	ports := make([]string, 0, len(cands))
-	for _, c := range cands {
-		if c.OK {
-			ports = append(ports, strconv.Itoa(c.Port))
-		}
-	}
-	if len(ports) > 0 {
-		log.Printf("[proxypool] 本机 Clash 自动接管：可用端口 %s，池加入 %d 条", strings.Join(ports, ","), added)
-	}
 }
 
 // isLoopbackHost 判断 host 是否是回环地址（含 localhost）。

@@ -101,6 +101,17 @@ func ParseScopeInput(input ScopeInput) (ParsedScope, error) {
 			return rule, err
 		}
 		if rule.Kind != kind {
+			// 单主机地址在库里统一以 /32（IPv4）或 /128（IPv6）保存。显式
+			// 授权目标清单与任务重跑的 manual 范围还原都按 Net 回填，因此
+			// kind=ip 必须接受同义的主机掩码 CIDR；否则一条 IP 会让整批
+			// 原子注册失败（内部版 v0.12.x 实测）。
+			if kind == "ip" && rule.Kind == "cidr" {
+				if _, network, perr := net.ParseCIDR(rule.Net); perr == nil {
+					if ones, bits := network.Mask.Size(); ones == bits {
+						return ParsedScope{Kind: "ip", Net: rule.Net, Raw: raw}, nil
+					}
+				}
+			}
 			return ParsedScope{Kind: kind, Raw: raw}, fmt.Errorf("%q 不是有效的 %s 范围", raw, kind)
 		}
 		return rule, nil

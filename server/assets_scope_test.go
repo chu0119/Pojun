@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -270,5 +271,189 @@ func TestCompanyScopeSystemFailureIsHTTP500(t *testing.T) {
 	s.addCompanyScope(rec, req)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// S1：任务范围审批端点只允许 pending 行流转，并把 404/409 区分开。
+func TestTaskScopeApprovalHTTP(t *testing.T) {
+	m, err := NewManager(tempDir(t), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v)", err)
+	}
+	defer m.Close()
+
+	stamp := time.Now().UnixNano()
+	task, err := m.CreateTaskWithOptions("scope approval http", "goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	taskID := mustTaskID(t, task.ID)
+	as := m.Assets()
+
+	pending, err := as.AddAgentScope(taskID, "root_domain", fmt.Sprintf("approve-%d.example", stamp), "test", "agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{m: m}
+	call := func(action string, sid int64) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/tasks/x/scope/y/"+action, nil)
+		req.SetPathValue("id", i64s(taskID))
+		req.SetPathValue("sid", i64s(sid))
+		rec := httptest.NewRecorder()
+		if action == "approve" {
+			s.taskScopeApprove(rec, req)
+		} else {
+			s.taskScopeReject(rec, req)
+		}
+		return rec
+	}
+
+	if rec := call("approve", pending.ID); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"approved"`) {
+		t.Fatalf("approve status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// 已批准再次审批 → 409
+	if rec := call("reject", pending.ID); rec.Code != http.StatusConflict {
+		t.Fatalf("repeat review status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// 不存在的 id → 404
+	if rec := call("approve", 999999999); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing scope status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rejectable, err := as.AddAgentScope(taskID, "root_domain", fmt.Sprintf("reject-%d.example", stamp), "test", "agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := call("reject", rejectable.ID); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"rejected"`) {
+		t.Fatalf("reject status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// S1b：企业范围审批端点，404/409 与任务范围审批同口径。
+func TestCompanyScopeApprovalHTTP(t *testing.T) {
+	m, err := NewManager(tempDir(t), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v)", err)
+	}
+	defer m.Close()
+
+	cs := m.pg.Companies()
+	companyID, _, err := cs.UpsertCompany(fmt.Sprintf("审批企业-%d", time.Now().UnixNano()), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cs.DeleteCompany(companyID) }()
+	added, _, invalid, errs, err := cs.AddScopeInputsPending(companyID, []db.ScopeInput{
+		{Kind: "domain", Value: fmt.Sprintf("company-approve-%d.example", time.Now().UnixNano())},
+	}, "test")
+	if err != nil || added != 1 || invalid != 0 {
+		t.Fatalf("pending add: added=%d invalid=%d errs=%v err=%v", added, invalid, errs, err)
+	}
+	rules, err := cs.GetScope(companyID)
+	if err != nil || len(rules) != 1 {
+		t.Fatalf("scope: %+v err=%v", rules, err)
+	}
+	s := &Server{m: m}
+	call := func(action string, sid int64) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/companies/x/scope/y/"+action, nil)
+		req.SetPathValue("id", i64s(companyID))
+		req.SetPathValue("sid", i64s(sid))
+		rec := httptest.NewRecorder()
+		if action == "approve" {
+			s.companyScopeApprove(rec, req)
+		} else {
+			s.companyScopeReject(rec, req)
+		}
+		return rec
+	}
+	if rec := call("approve", rules[0].ID); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"approved"`) {
+		t.Fatalf("approve status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := call("reject", rules[0].ID); rec.Code != http.StatusConflict {
+		t.Fatalf("repeat review status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := call("approve", 999999999); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing scope status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// S2 闸 4：越界记账列表端点。
+func TestTaskScopeViolationsHTTP(t *testing.T) {
+	m, err := NewManager(tempDir(t), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v)", err)
+	}
+	defer m.Close()
+	task, err := m.CreateTaskWithOptions("scope violations http", "goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	taskID := mustTaskID(t, task.ID)
+	if err := m.Assets().RecordScopeViolation(context.Background(), taskID, db.ScopeViolationHTTP, "outside.example", 0, "not in scope"); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{m: m}
+	req := httptest.NewRequest(http.MethodGet, "/api/tasks/x/scope-violations", nil)
+	req.SetPathValue("id", i64s(taskID))
+	rec := httptest.NewRecorder()
+	s.taskScopeViolations(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"count_24h":1`) {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// S1b：隔离区列表/丢弃端点。
+func TestTaskQuarantineHTTP(t *testing.T) {
+	m, err := NewManager(tempDir(t), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v)", err)
+	}
+	defer m.Close()
+	task, err := m.CreateTaskWithOptions("quarantine http", "goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	taskID := mustTaskID(t, task.ID)
+	as := m.Assets()
+	assetID, err := as.UpsertRootDomain(db.UpsertRootDomainReq{Domain: fmt.Sprintf("quarantine-%d.example", time.Now().UnixNano())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := as.AddAssetQuarantine(taskID, assetID, "insert_assets", "outside"); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{m: m}
+	req := httptest.NewRequest(http.MethodGet, "/api/tasks/x/quarantine", nil)
+	req.SetPathValue("id", i64s(taskID))
+	rec := httptest.NewRecorder()
+	s.taskQuarantineList(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"asset_label"`) {
+		t.Fatalf("list status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Quarantine []db.TaskAssetQuarantine `json:"quarantine"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || len(body.Quarantine) != 1 {
+		t.Fatalf("list body=%s err=%v", rec.Body.String(), err)
+	}
+	req = httptest.NewRequest(http.MethodDelete, "/api/tasks/x/quarantine/y", nil)
+	req.SetPathValue("id", i64s(taskID))
+	req.SetPathValue("qid", i64s(body.Quarantine[0].ID))
+	rec = httptest.NewRecorder()
+	s.taskQuarantineDelete(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// 再删同一条 → 404
+	req = httptest.NewRequest(http.MethodDelete, "/api/tasks/x/quarantine/y", nil)
+	req.SetPathValue("id", i64s(taskID))
+	req.SetPathValue("qid", i64s(body.Quarantine[0].ID))
+	rec = httptest.NewRecorder()
+	s.taskQuarantineDelete(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("repeat delete status=%d", rec.Code)
 	}
 }

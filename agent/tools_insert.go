@@ -247,6 +247,8 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 
 			var results []result
 			var errs []errEntry
+			var warnings []map[string]any
+			quarantinedCount := 0
 
 			// 资产闸门规则一次性载入；读取失败则跳过判定（不阻断插入）。
 			// 拦截规则 = 全局 ∪ 任务级 block；允许规则 = 任务级 allow。
@@ -289,17 +291,33 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 						continue
 					}
 				}
+				// S0：资产入库前先过拦截/允许闸门（.gov/.edu 等黑名单不再被绕过）。
+				// 判定失败按拒绝处理，不能把校验故障解释成「允许入库」。
+				if t.as != nil && taskID > 0 {
+					gd, gi, gu := assetInterceptCandidates(item)
+					ok, reason, gerr := t.as.CheckAssetCandidatesIntercept(taskID, gd, gi, gu)
+					if gerr != nil {
+						errs = append(errs, errEntry{Index: i, Error: "资产拦截校验失败，未登记: " + gerr.Error()})
+						continue
+					}
+					if !ok {
+						errs = append(errs, errEntry{Index: i, Error: "资产被拦截规则拒绝，未登记: " + reason})
+						continue
+					}
+				}
+				quarantined := false
+				quarantineReason := ""
 
 				switch typ {
 				case "root_domain":
-					id, err = t.as.UpsertRootDomain(db.UpsertRootDomainReq{
+					id, quarantined, quarantineReason, err = t.upsertScopedRoot("insert_assets", db.UpsertRootDomainReq{
 						Domain: item.Domain,
 						ICP:    item.ICP,
 						TaskID: taskID,
 					})
 
 				case "ip":
-					id, err = t.as.UpsertIP(db.UpsertIPReq{
+					id, quarantined, quarantineReason, err = t.upsertScopedIP("insert_assets", db.UpsertIPReq{
 						IP:           item.IP,
 						BoundDomains: item.BoundDomains,
 						OpenPorts:    item.OpenPorts,
@@ -307,7 +325,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					})
 
 				case "subdomain":
-					id, err = t.as.UpsertSubdomain(db.UpsertSubdomainReq{
+					id, quarantined, quarantineReason, err = t.upsertScopedSubdomain("insert_assets", db.UpsertSubdomainReq{
 						Domain:      item.Domain,
 						RecordType:  item.RecordType,
 						RecordValue: item.RecordValue,
@@ -316,7 +334,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					})
 
 				case "app":
-					id, err = t.as.UpsertApp(db.UpsertAppReq{
+					id, quarantined, quarantineReason, err = t.upsertScopedApp("insert_assets", db.UpsertAppReq{
 						Name:        item.AppName,
 						BundleID:    item.BundleID,
 						Category:    item.Category,
@@ -334,7 +352,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 						if svcIP == "" {
 							svcIP = item.IP
 						}
-						id, err = t.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
+						id, quarantined, quarantineReason, err = t.upsertScopedHTTPService("insert_assets", db.UpsertHTTPServiceReq{
 							URL:           item.URL,
 							Technologies:  item.Technologies,
 							StatusCode:    item.StatusCode,
@@ -346,7 +364,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 							TaskID:        taskID,
 						})
 					} else {
-						id, err = t.as.UpsertOtherService(db.UpsertOtherServiceReq{
+						id, quarantined, quarantineReason, err = t.upsertScopedOtherService("insert_assets", db.UpsertOtherServiceReq{
 							Domain:      item.Domain,
 							IP:          item.IP,
 							Port:        item.Port,
@@ -357,7 +375,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					}
 
 				case "endpoint":
-					id, err = t.as.UpsertEndpoint(db.UpsertEndpointReq{
+					id, quarantined, quarantineReason, err = t.upsertScopedEndpoint("insert_assets", db.UpsertEndpointReq{
 						URL:    item.URL,
 						Method: item.Method,
 						Params: item.Params,
@@ -372,6 +390,15 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 
 				if err != nil {
 					errs = append(errs, errEntry{Index: i, Error: err.Error()})
+					continue
+				}
+				if quarantined {
+					quarantinedCount++
+					results = append(results, result{Index: i, ID: id, Type: typ})
+					warnings = append(warnings, map[string]any{
+						"index": i, "asset": assetInputLabel(item), "asset_id": id, "quarantined": true,
+						"warning": "已隔离（未挂到本任务）：" + quarantineReason + "。如认为属于目标，请用 add_task_scope 申请并等待运营者批准，不要换个工具重新写入。",
+					})
 					continue
 				}
 				results = append(results, result{Index: i, ID: id, Type: typ})
@@ -402,10 +429,16 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 				}
 			}
 
-			return jsonResult(map[string]any{
-				"results": results,
-				"errors":  errs,
-			})
+			out := map[string]any{
+				"results":  results,
+				"errors":   errs,
+				"warnings": warnings,
+			}
+			if quarantinedCount > 0 {
+				out["quarantined"] = quarantinedCount
+				out["message"] = fmt.Sprintf("%d 条资产不在已批准范围，已隔离（未挂到本任务）。请用 add_task_scope 申请，批准后再重新登记。", quarantinedCount)
+			}
+			return jsonResult(out)
 		},
 	)
 }
@@ -445,8 +478,14 @@ func (t *ToolSet) addCompanyScope() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf("创建/获取公司失败: " + err.Error()), nil
 			}
-			lines := splitLines(a.Scope)
-			added, skipped, invalid, errMsgs := t.cs.AddScope(companyID, lines, a.Reason)
+			var inputs []db.ScopeInput
+			for _, line := range splitLines(a.Scope) {
+				inputs = append(inputs, db.ScopeInput{Value: line})
+			}
+			added, skipped, invalid, errMsgs, addErr := t.cs.AddScopeInputsPending(companyID, inputs, a.Reason)
+			if addErr != nil {
+				errMsgs = append(errMsgs, addErr.Error())
+			}
 			out := map[string]any{
 				"company_id": companyID,
 				"added":      added,
@@ -455,6 +494,10 @@ func (t *ToolSet) addCompanyScope() actool.CoreTool {
 			}
 			if len(errMsgs) > 0 {
 				out["errors"] = errMsgs
+			}
+			if added > 0 {
+				out["approval_pending"] = added
+				out["message"] = fmt.Sprintf("已提交 %d 条企业范围申请，等待运营者在企业页批准；批准前不参与资产归属与连接放行。", added)
 			}
 			return jsonResult(out)
 		},
@@ -471,6 +514,7 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 		"把测试范围加入【本任务】——这是本任务的授权边界，也是资产测试覆盖度的分母。\n"+
 			"kind 支持：company(整个公司名下资产) / root_domain(整个根域，含所有子域) / subdomain(单个精确子域) / ip / cidr / icp / keyword。\n"+
 			"说明：worker 逐个碰到的主机会被系统【自动】加进范围(精确子域)；本工具用于【主动扩大】——把整个根域/整个公司纳入，或补充指定某子域/IP。\n"+
+			"**S1 审批：Agent 提交的范围先进入 pending，批准前不会放行任何连接；返回 approval_pending。** 不要因为被拒/待批就改用 Bash 或其它工具绕过。\n"+
 			"value：company 传公司名或 id(公司须已存在)；root_domain/subdomain 传域名；ip/cidr 传 IP 或网段；icp/keyword 传备案号或企业关键词。\n"+
 			"务必给 reason 说明依据(可审计)。多条用 entries 数组。",
 		obj(map[string]any{
@@ -501,18 +545,31 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 				items = []scopeEntry{a.scopeEntry}
 			}
 			var added []map[string]any
+			pending := 0
 			errs := map[string]string{}
 			for i, e := range items {
-				ts, err := t.as.AddAgentScope(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
+				kind := strings.TrimSpace(e.Kind)
+				src := t.scopeSource
+				if src == "" {
+					src = "agent"
+				}
+				ts, err := t.as.AddAgentScope(t.taskID, kind, e.Value, a.Reason, src)
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue
 				}
-				added = append(added, map[string]any{"kind": ts.Kind, "domain": ts.Domain, "net": ts.Net, "value": ts.Value, "company_id": ts.CompanyID})
+				added = append(added, map[string]any{"kind": ts.Kind, "domain": ts.Domain, "net": ts.Net, "value": ts.Value, "company_id": ts.CompanyID, "state": ts.State})
+				if ts.State == db.StateScopePending {
+					pending++
+				}
 			}
 			out := map[string]any{"added": added}
 			if len(errs) > 0 {
 				out["errors"] = errs
+			}
+			if pending > 0 {
+				out["approval_pending"] = pending
+				out["message"] = fmt.Sprintf("已提交 %d 条范围申请，等待运营者在任务页批准；批准前这些目标不会放行。先推进其它已批准范围，不要用其它工具绕过访问。", pending)
 			}
 			return jsonResult(out)
 		},

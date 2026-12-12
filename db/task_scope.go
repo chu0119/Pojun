@@ -2,16 +2,29 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
 	"strings"
+
+	"golang.org/x/net/publicsuffix"
 )
+
+// ErrTaskScopeNotPending 表示审批动作作用在非 pending 行（已批准/已拒绝/不存在）。
+var ErrTaskScopeNotPending = errors.New("scope row is not pending")
 
 // TaskScope is one row of a task's test scope — the coverage denominator and the
 // per-task authorization edge. Rows come either from insertAssets (source='auto',
 // conservative, one per explicitly-inserted asset) or from the add_task_scope tool
 // (source='agent', for company / domain / network / ICP / keyword scope).
+const (
+	StateScopeApproved = "approved"
+	StateScopePending  = "pending"
+	StateScopeCoverage = "coverage"
+	StateScopeRejected = "rejected"
+)
+
 type TaskScope struct {
 	ID        int64  `json:"id"`
 	TaskID    int64  `json:"task_id"`
@@ -24,7 +37,10 @@ type TaskScope struct {
 	Net         string `json:"net,omitempty"`
 	Value       string `json:"value,omitempty"`
 	Source      string `json:"source"`
-	Reason      string `json:"reason,omitempty"`
+	// State 是 S1 审批状态：approved 才进入授权白名单；pending 等待运营者；
+	// coverage 只用于覆盖统计；rejected 不再放行。
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // stripHostPort drops a trailing :port from a host:port / ip:port / [ipv6]:port
@@ -76,18 +92,24 @@ func (s *AssetStore) upsertTaskScopeResult(ts TaskScope) (bool, error) {
 	if src == "" {
 		src = "auto"
 	}
+	state := ts.State
+	switch state {
+	case StateScopeApproved, StateScopePending, StateScopeCoverage, StateScopeRejected:
+	default:
+		state = StateScopeApproved
+	}
 	query := `
-INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason)
-VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''))
+INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, state, reason)
+VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,$8,NULLIF($9,''))
 ON CONFLICT DO NOTHING`
 	var (
 		result sql.Result
 		err    error
 	)
 	if s.tx != nil {
-		result, err = s.tx.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason)
+		result, err = s.tx.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, state, ts.Reason)
 	} else {
-		result, err = s.db.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason)
+		result, err = s.db.Exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, state, ts.Reason)
 	}
 	if err != nil {
 		return false, err
@@ -118,11 +140,11 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 	switch assetType {
 	case "root_domain":
 		if d := DomainKey(domain); d != "" {
-			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "root_domain", Domain: d})
+			return s.upsertTaskScope(TaskScope{TaskID: taskID, Source: "auto", State: StateScopeCoverage, Kind: "root_domain", Domain: d})
 		}
 	case "subdomain":
 		if d := DomainKey(domain); d != "" {
-			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "subdomain", Domain: d})
+			return s.upsertTaskScope(TaskScope{TaskID: taskID, Source: "auto", State: StateScopeCoverage, Kind: "subdomain", Domain: d})
 		}
 	case "service", "endpoint":
 		host := domain
@@ -131,15 +153,15 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 		}
 		host = DomainKey(host)
 		if host != "" && net.ParseIP(host) == nil {
-			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "subdomain", Domain: host})
+			return s.upsertTaskScope(TaskScope{TaskID: taskID, Source: "auto", State: StateScopeCoverage, Kind: "subdomain", Domain: host})
 		}
 		// IP-literal host or no host → fall back to ip scope if we have one.
 		if c := ipToHostCIDR(ip); c != "" {
-			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "ip", Net: c})
+			return s.upsertTaskScope(TaskScope{TaskID: taskID, Source: "auto", State: StateScopeCoverage, Kind: "ip", Net: c})
 		}
 	case "ip":
 		if c := ipToHostCIDR(ip); c != "" {
-			return s.upsertTaskScope(TaskScope{TaskID: taskID, Kind: "ip", Net: c})
+			return s.upsertTaskScope(TaskScope{TaskID: taskID, Source: "auto", State: StateScopeCoverage, Kind: "ip", Net: c})
 		}
 	}
 	return nil
@@ -153,7 +175,11 @@ func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source str
 	if source == "" {
 		source = "agent"
 	}
-	ts := TaskScope{TaskID: taskID, Kind: kind, Source: source, Reason: reason}
+	state := StateScopeApproved
+	if source == "agent" {
+		state = StateScopePending
+	}
+	ts := TaskScope{TaskID: taskID, Kind: kind, Source: source, State: state, Reason: reason}
 	if taskID <= 0 {
 		return ts, fmt.Errorf("需要 task_id")
 	}
@@ -182,18 +208,24 @@ func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source str
 		ts.CompanyID = &comp.ID
 	case "root_domain":
 		d := DomainKey(stripHostPort(value))
+		if d == "" {
+			return ts, fmt.Errorf("无效根域: %s", value)
+		}
+		if suf, _ := publicsuffix.PublicSuffix(d); suf == d {
+			return ts, fmt.Errorf("不能用公共后缀作为范围: %s", value)
+		}
 		root, _ := RootDomain(d)
 		if root == "" {
 			root = d
-		}
-		if root == "" {
-			return ts, fmt.Errorf("无效根域: %s", value)
 		}
 		ts.Domain = root
 	case "subdomain":
 		d := DomainKey(stripHostPort(value))
 		if d == "" {
 			return ts, fmt.Errorf("无效子域: %s", value)
+		}
+		if suf, _ := publicsuffix.PublicSuffix(d); suf == d {
+			return ts, fmt.Errorf("不能用公共后缀作为范围: %s", value)
 		}
 		ts.Domain = d
 	case "ip", "cidr":
@@ -207,10 +239,24 @@ func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source str
 		if v == "" {
 			return ts, fmt.Errorf("无效 ip/cidr: %s", value)
 		}
-		if _, _, err := net.ParseCIDR(v); err != nil {
+		ip, ipnet, err := net.ParseCIDR(v)
+		if err != nil {
 			return ts, fmt.Errorf("无效 ip/cidr: %s", value)
 		}
-		ts.Net = v
+		ones, bits := ipnet.Mask.Size()
+		if bits == 32 {
+			// 公网 IPv4 至少 /16；私网允许 /8（S0，防止 0.0.0.0/0 一刀切）。
+			if ip.IsPrivate() {
+				if ones < 8 {
+					return ts, fmt.Errorf("私网网段过宽(需 >= /8): %s", value)
+				}
+			} else if ones < 16 {
+				return ts, fmt.Errorf("公网网段过宽(需 >= /16): %s", value)
+			}
+		} else if bits == 128 && ones < 32 {
+			return ts, fmt.Errorf("IPv6 网段过宽(需 >= /32): %s", value)
+		}
+		ts.Net = ipnet.String()
 	case "icp", "keyword":
 		parsed, err := ParseScopeInput(ScopeInput{Kind: kind, Value: value})
 		if err != nil {
@@ -223,7 +269,112 @@ func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source str
 	if err := s.upsertTaskScope(ts); err != nil {
 		return ts, err
 	}
+	// 冲突（同一条范围已存在）时以库里现有状态为准：已批准保持批准，待批保持
+	// 待批，已拒绝再次申请直接告知模型（不把 rejected 悄悄翻回 pending）。
+	if id, state, existingReason, err := s.lookupTaskScope(ts); err == nil && id > 0 {
+		ts.ID, ts.State = id, state
+		if existingReason != "" {
+			ts.Reason = existingReason
+		}
+		// 自动发现只算 coverage：agent 显式申请同一条范围时，把它升级到 pending
+		// 进入审批队列，否则申请会被 ON CONFLICT 静默吞掉。
+		if state == StateScopeCoverage {
+			note := "\n[申请] " + strings.TrimSpace(reason)
+			q := `UPDATE task_scope SET state='pending', reason=COALESCE(reason,'')||$2
+WHERE id=$1 AND state='coverage'`
+			var uerr error
+			if s.tx != nil {
+				_, uerr = s.tx.Exec(q, id, note)
+			} else {
+				_, uerr = s.db.Exec(q, id, note)
+			}
+			if uerr == nil {
+				ts.State = StateScopePending
+			}
+		}
+	}
+	if ts.State == StateScopeRejected {
+		return ts, fmt.Errorf("该范围已被运营者拒绝（%s）；如确属目标请让运营者在任务范围里手动添加，不要重复申请", ts.Reason)
+	}
 	return ts, nil
+}
+
+// lookupTaskScope resolves the row id/state for a scope key after an idempotent
+// upsert. Empty id means the row is not visible (DB error / transaction issue).
+func (s *AssetStore) lookupTaskScope(ts TaskScope) (int64, string, string, error) {
+	companyID := int64(0)
+	if ts.CompanyID != nil {
+		companyID = *ts.CompanyID
+	}
+	q := `SELECT id, COALESCE(state,'approved'), COALESCE(reason,'')
+FROM task_scope
+WHERE task_id=$1 AND kind=$2 AND COALESCE(domain,'')=$3
+  AND COALESCE(net::text,'')=$4 AND COALESCE(company_id,0)=$5 AND COALESCE(value,'')=$6
+ORDER BY id LIMIT 1`
+	var id int64
+	var state, reason string
+	var err error
+	if s.tx != nil {
+		err = s.tx.QueryRow(q, ts.TaskID, ts.Kind, ts.Domain, ts.Net, companyID, ts.Value).Scan(&id, &state, &reason)
+	} else {
+		err = s.db.QueryRow(q, ts.TaskID, ts.Kind, ts.Domain, ts.Net, companyID, ts.Value).Scan(&id, &state, &reason)
+	}
+	return id, state, reason, err
+}
+
+// SetTaskScopeState approves/rejects one pending scope row. Only pending rows can
+// transition; an already-approved/rejected or missing row returns
+// ErrTaskScopeNotPending so the API can answer 409/404 instead of pretending success.
+func (s *AssetStore) SetTaskScopeState(taskID, scopeID int64, state, actor string) (TaskScope, error) {
+	if state != StateScopeApproved && state != StateScopeRejected {
+		return TaskScope{}, fmt.Errorf("unsupported scope state %q", state)
+	}
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		actor = "operator"
+	}
+	note := "\n[审批] 已批准（" + actor + "）"
+	if state == StateScopeRejected {
+		note = "\n[审批] 已拒绝（" + actor + "）"
+	}
+	res, err := s.db.Exec(`UPDATE task_scope
+SET state=$3, reason=COALESCE(reason,'')||$4
+WHERE id=$1 AND task_id=$2 AND state='pending'`, scopeID, taskID, state, note)
+	if err != nil {
+		return TaskScope{}, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return TaskScope{}, ErrTaskScopeNotPending
+	}
+	return s.getTaskScopeByID(taskID, scopeID)
+}
+
+// TaskScopeExists reports whether a scope row belongs to the task (used to map
+// approval conflicts to 404 vs 409).
+func (s *AssetStore) TaskScopeExists(taskID, scopeID int64) (bool, error) {
+	var ok bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM task_scope WHERE id=$1 AND task_id=$2)`, scopeID, taskID).Scan(&ok)
+	return ok, err
+}
+
+func (s *AssetStore) getTaskScopeByID(taskID, scopeID int64) (TaskScope, error) {
+	var t TaskScope
+	var cid int64
+	err := s.db.QueryRow(`
+SELECT ts.id, ts.task_id, ts.kind, COALESCE(ts.company_id,0), COALESCE(c.name,''), COALESCE(ts.domain,''),
+       COALESCE(ts.net::text,''), COALESCE(ts.value,''), ts.source, ts.state, COALESCE(ts.reason,'')
+FROM task_scope ts
+LEFT JOIN companies c ON c.id=ts.company_id
+WHERE ts.task_id=$1 AND ts.id=$2`, taskID, scopeID).
+		Scan(&t.ID, &t.TaskID, &t.Kind, &cid, &t.CompanyName, &t.Domain, &t.Net, &t.Value, &t.Source, &t.State, &t.Reason)
+	if err != nil {
+		return TaskScope{}, err
+	}
+	if cid > 0 {
+		t.CompanyID = &cid
+	}
+	return t, nil
 }
 
 // DeleteTaskScope removes a single scope row by id, scoped to the given task.
@@ -241,7 +392,7 @@ func (s *AssetStore) DeleteTaskScope(taskID, scopeID int64) (bool, error) {
 func (s *AssetStore) ListTaskScope(taskID int64) ([]TaskScope, error) {
 	rows, err := s.db.Query(`
 SELECT ts.id, ts.kind, COALESCE(ts.company_id,0), COALESCE(c.name,''), COALESCE(ts.domain,''),
-       COALESCE(ts.net::text,''), COALESCE(ts.value,''), ts.source, COALESCE(ts.reason,'')
+       COALESCE(ts.net::text,''), COALESCE(ts.value,''), ts.source, ts.state, COALESCE(ts.reason,'')
 FROM task_scope ts
 LEFT JOIN companies c ON c.id=ts.company_id
 WHERE ts.task_id=$1 ORDER BY ts.id`, taskID)
@@ -253,7 +404,7 @@ WHERE ts.task_id=$1 ORDER BY ts.id`, taskID)
 	for rows.Next() {
 		var t TaskScope
 		var cid int64
-		if err := rows.Scan(&t.ID, &t.Kind, &cid, &t.CompanyName, &t.Domain, &t.Net, &t.Value, &t.Source, &t.Reason); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &cid, &t.CompanyName, &t.Domain, &t.Net, &t.Value, &t.Source, &t.State, &t.Reason); err != nil {
 			return nil, err
 		}
 		t.TaskID = taskID
@@ -313,7 +464,7 @@ target AS (
   SELECT DISTINCT a.id, a.type,
          COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
   FROM assets a
-  JOIN task_scope ts ON ts.task_id = $1 AND (
+  JOIN task_scope ts ON ts.task_id = $1 AND ts.state='approved' AND ts.source <> 'auto' AND (
        (ts.kind='company'     AND a.company_id = ts.company_id)
     OR (ts.kind='root_domain' AND a.root_domain = ts.domain)
     OR (ts.kind='subdomain'   AND a.domain = ts.domain)
@@ -335,7 +486,7 @@ tested AS (
 // task_scope + assets; expID indexes the fact anchors. Reference figure only.
 func (s *AssetStore) TaskCoverage(taskID, expID int64) (*Coverage, error) {
 	cov := &Coverage{ByType: []CoverageByType{}}
-	_ = s.db.QueryRow(`SELECT count(*) FROM task_scope WHERE task_id=$1`, taskID).Scan(&cov.ScopeRows)
+	_ = s.db.QueryRow(`SELECT count(*) FROM task_scope WHERE task_id=$1 AND state='approved' AND source <> 'auto'`, taskID).Scan(&cov.ScopeRows)
 	rows, err := s.db.Query(`WITH `+covTargetCTE+`
 SELECT t.type, count(*) AS total,
        count(*) FILTER (WHERE t.id IN (SELECT asset_id FROM tested)) AS tested
@@ -664,7 +815,7 @@ WITH target AS (
     OR (ts.kind IN ('ip','cidr') AND ts.net >>= try_inet(a.ip))
   )
   JOIN tasks t ON t.id=ts.task_id
-  WHERE ts.task_id=$1 AND ts.kind<>'company'
+  WHERE ts.task_id=$1 AND ts.kind<>'company' AND ts.state IN ('approved','coverage')
 )
 SELECT COALESCE(company_id,0), count(*) FROM target GROUP BY company_id`, taskID)
 	if err != nil {
@@ -747,12 +898,12 @@ type scopeBaseline struct {
 	hasCompany bool
 }
 
-// loadScopeBaseline 读取任务的「基线范围」：source 不是 auto 的行（人工/agent
-// 显式登记的目标）。auto 行本身不参与，避免自动扩进来的资产自我合法化。
+// loadScopeBaseline 读取任务的「基线范围」：只有 approved 行才算授权。
+// agent 新申请先落 pending、自动发现落 coverage，二者都不放行连接。
 func (s *AssetStore) loadScopeBaseline(taskID int64) scopeBaseline {
 	var b scopeBaseline
 	rows, err := s.db.Query(`SELECT kind, COALESCE(domain,''), COALESCE(net::text,'') FROM task_scope
-WHERE task_id=$1 AND (source <> 'auto' OR kind = 'company')`, taskID)
+WHERE task_id=$1 AND state='approved' AND source <> 'auto'`, taskID)
 	if err != nil {
 		return b
 	}
@@ -778,11 +929,12 @@ WHERE task_id=$1 AND (source <> 'auto' OR kind = 'company')`, taskID)
 	return b
 }
 
-// allowsDomain：基线里没有任何域名类范围时放行（保持旧任务行为）；有基线时要求
-// 同根域，或任务声明了 company 范围（公司资产归属由资产层判定，这里不误杀）。
+// allowsDomain：只有运营者批准/导入的域名范围才放行自动发现。company 行只是
+// 「发现资产」的入口，不等于域名授权，必须由运营者把解析出的根域批准成明确行；
+// 没有域名基线时一律不放行（空范围即全拒）。
 func (b scopeBaseline) allowsDomain(host string) bool {
 	if len(b.domains) == 0 {
-		return true
+		return false
 	}
 	root, _ := RootDomain(host)
 	for _, d := range b.domains {
@@ -790,14 +942,15 @@ func (b scopeBaseline) allowsDomain(host string) bool {
 			return true
 		}
 	}
-	return b.hasCompany
+	return false
 }
 
-// allowsIP：基线里没有网段时放行；有网段时要求 IP 落在网段内。
+// allowsIP：只有运营者批准/导入的网段才放行。没有网段基线时返回 false，
+// 需要 IP 的任务必须由运营者显式加网段（S0）。
 func (b scopeBaseline) allowsIP(ipText string) bool {
 	p := net.ParseIP(strings.TrimSpace(ipText))
 	if p == nil || len(b.nets) == 0 {
-		return true
+		return false
 	}
 	for _, n := range b.nets {
 		if n.Contains(p) {
@@ -822,8 +975,8 @@ func (s *AssetStore) autoScopeAllowed(taskID int64, assetType, domain, rawURL, i
 		if h := strings.TrimSpace(ipText); h != "" {
 			return s.loadScopeBaseline(taskID).allowsIP(h)
 		}
-		// IP-only 的 service/endpoint（domain/url 都空）：无基线网段时按旧语义放行
-		//（与 AddAutoScope 的 ipToHostCIDR 兜底一致），有网段则要求命中。
+		// IP-only 的 service/endpoint（domain/url 都空）：只有运营者基线里有网段
+		// 且命中时才自动纳入；没有网段基线一律拒绝（S0）。
 		return s.loadScopeBaseline(taskID).allowsIP(ipText)
 	}
 	if host == "" {
@@ -917,4 +1070,94 @@ func (s *AssetStore) AuditAutoScope() ([]AutoScopeAudit, error) {
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+// ScopeAllowsHost 判断 host 是否落在任务的显式范围里（执行工具的发送前硬检查）。
+// hasScope=false 是「未配置」兼容口径：任务只有 coverage/auto 行（从未有过显式
+// 授权或申请）时放行，升级在途任务不至于被全拒。一旦存在已批准行或 pending/
+// rejected 申请行，进入强制模式：越界一律拒绝（fail-closed），pending 不授权。
+// 只认 domain/root_domain/ip/cidr 与 company 关联资产；keyword/icp 无法按 host 判定。
+func (s *AssetStore) ScopeAllowsHost(taskID int64, host string) (allowed bool, hasScope bool, err error) {
+	host = strings.ToLower(strings.TrimSuffix(stripHostPort(host), "."))
+	if host == "" {
+		return true, false, nil
+	}
+	rows, err := s.ListTaskScope(taskID)
+	if err != nil {
+		return true, false, err
+	}
+	if len(rows) == 0 {
+		return true, false, nil
+	}
+	ip := net.ParseIP(host)
+	hasApproved := false
+	hasExplicit := false // pending/rejected 行说明任务已进入显式授权流程
+	for _, r := range rows {
+		if r.State == StateScopePending || r.State == StateScopeRejected {
+			hasExplicit = true
+		}
+		if (r.State != "" && r.State != StateScopeApproved) || r.Source == "auto" {
+			continue // pending/coverage/rejected 与自动发现都不放行任何连接
+		}
+		hasApproved = true
+		switch r.Kind {
+		case "root_domain", "subdomain", "domain":
+			d := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(r.Domain), "."))
+			if d != "" && (host == d || strings.HasSuffix(host, "."+d)) {
+				return true, true, nil
+			}
+			v := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(r.Value), "."))
+			if v != "" && (host == v || strings.HasSuffix(host, "."+v)) {
+				return true, true, nil
+			}
+		case "ip":
+			if ip != nil {
+				// ip 行可能把地址落在 value/domain/net 任一列（不同入口的写入路径不同），
+				// 只看 value/domain 会让「已加 IP 范围」仍报越界（A5 实测）。
+				for _, raw := range []string{r.Value, r.Domain, r.Net} {
+					raw = strings.TrimSpace(raw)
+					if p := net.ParseIP(raw); p != nil && p.Equal(ip) {
+						return true, true, nil
+					}
+					// net 列是 cidr 类型，cidr::text 会补成 /32（或 /128）；只有整段
+					// 主机掩码才算同一条 IP 范围，不能把网段当单 IP 放行。
+					if _, n, perr := net.ParseCIDR(raw); perr == nil && n.IP.Equal(ip) {
+						if ones, bits := n.Mask.Size(); ones == bits {
+							return true, true, nil
+						}
+					}
+				}
+			}
+		case "cidr":
+			if ip != nil {
+				netText := strings.TrimSpace(r.Net)
+				if netText == "" {
+					netText = strings.TrimSpace(r.Value)
+				}
+				if _, n, perr := net.ParseCIDR(netText); perr == nil && n.Contains(ip) {
+					return true, true, nil
+				}
+			}
+		case "company":
+			if r.CompanyID != nil {
+				var hit int
+				qerr := s.db.QueryRow(`SELECT COUNT(*) FROM assets
+WHERE company_id=$1 AND (lower(domain)=$2 OR ip=$2 OR lower(root_domain)=$2 OR $2 LIKE '%.'||lower(root_domain))`,
+					*r.CompanyID, host).Scan(&hit)
+				if qerr != nil {
+					return true, true, qerr
+				}
+				if hit > 0 {
+					return true, true, nil
+				}
+			}
+		}
+	}
+	// 兼容口径：从未有过显式范围行（只有 pending/coverage/auto 的存量任务）按
+	// 未配置处理，不让升级把在途任务的原始目标全部拦死。一旦出现 pending/
+	// rejected 行，说明任务已进入显式授权流程，按强制模式拒绝（pending 不授权）。
+	if !hasApproved && !hasExplicit {
+		return true, false, nil
+	}
+	return false, true, nil
 }

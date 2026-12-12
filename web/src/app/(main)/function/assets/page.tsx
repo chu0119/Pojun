@@ -203,6 +203,15 @@ export default function AssetsPage() {
     }
   };
 
+  const reviewCompanyScope = async (company: Company, scopeId: number, approve: boolean) => {
+    try {
+      await (approve ? api.approveCompanyScope(company.id, scopeId) : api.rejectCompanyScope(company.id, scopeId));
+      refresh();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "审批失败");
+    }
+  };
+
   const confirmDeleteCompany = async () => {
     if (!companyDeleteTarget) return;
     setCompanyDeleting(true);
@@ -374,9 +383,25 @@ export default function AssetsPage() {
                         {c.scope?.length ? (
                           <div className="flex flex-wrap gap-1">
                             {c.scope.map((s, i) => (
-                              <Badge key={i} variant="secondary" className="font-mono text-[11px]">
-                                {s.raw}
-                              </Badge>
+                              <span key={i} className="inline-flex items-center gap-1">
+                                <Badge
+                                  variant={s.state === "pending" ? "outline" : s.state === "rejected" ? "destructive" : "secondary"}
+                                  className="font-mono text-[11px]"
+                                >
+                                  {s.raw}
+                                  {s.state === "pending" ? " · 待批" : s.state === "rejected" ? " · 已拒绝" : ""}
+                                </Badge>
+                                {s.state === "pending" && (
+                                  <>
+                                    <Button size="sm" variant="outline" className="h-5 px-1 text-[10px]" onClick={() => void reviewCompanyScope(c, s.id, true)}>
+                                      批准
+                                    </Button>
+                                    <Button size="sm" variant="ghost" className="h-5 px-1 text-[10px] text-destructive" onClick={() => void reviewCompanyScope(c, s.id, false)}>
+                                      拒绝
+                                    </Button>
+                                  </>
+                                )}
+                              </span>
                             ))}
                           </div>
                         ) : (
