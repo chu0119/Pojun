@@ -318,7 +318,7 @@ jobs:
         working-directory: i18n/tools
         run: |
           set -euo pipefail
-          node src/cli.mjs collect --root ../../web/src --out "$RUNNER_TEMP/collect.json" | tee "$RUNNER_TEMP/collect.log"
+          node src/cli.mjs collect --root ../../web/src --out "$RUNNER_TEMP/collect.json" --install-sh ../../install.sh | tee "$RUNNER_TEMP/collect.log"
           files="$(sed -n 's/^files scanned: \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/collect.log" | head -n 1)"
           candidates="$(jq '.candidates | length' "$RUNNER_TEMP/collect.json")"
           if [ "${files:-0}" -lt 1 ] || [ "$candidates" -lt 1 ]; then
@@ -524,6 +524,24 @@ jobs:
         continue-on-error: true
         working-directory: i18n/tools
         run: node src/cli.mjs build-locales --web ../../web --out ../../server/webui/dist --locales zh,en,ja,ko
+      - name: Build the installer
+        id: installer-build
+        continue-on-error: true
+        working-directory: i18n/tools
+        run: node src/cli.mjs build-installer --install-sh ../../install.sh --out "$RUNNER_TEMP/installer/install.sh"
+      - name: Installer language smoke test
+        id: installer-smoke
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/installer/install.sh"
+          bash -n "$f"
+          bash install.sh --help > "$RUNNER_TEMP/help-plain.txt"   # the un-packed install.sh's own help, as the zh baseline
+          for L in zh en ja ko; do bash "$f" --lang=$L --help > "$RUNNER_TEMP/help-$L.txt"; done
+          diff -q "$RUNNER_TEMP/help-plain.txt" "$RUNNER_TEMP/help-zh.txt"
+          if grep -qP '[\x{4e00}-\x{9fff}]' "$RUNNER_TEMP/help-en.txt"; then
+            echo "::error::en help still has Han text"; exit 1
+          fi
       - name: Embedded locale dist smoke test
         id: embedui-smoke
         continue-on-error: true
@@ -554,6 +572,8 @@ jobs:
           OUTCOME_WEB_TEST: ${{ steps.web-test.outcome }}
           OUTCOME_I18N_TEST: ${{ steps.i18n-test.outcome }}
           OUTCOME_BUILD_LOCALES: ${{ steps.build-locales.outcome }}
+          OUTCOME_INSTALLER_BUILD: ${{ steps.installer-build.outcome }}
+          OUTCOME_INSTALLER_SMOKE: ${{ steps.installer-smoke.outcome }}
           OUTCOME_EMBEDUI_SMOKE: ${{ steps.embedui-smoke.outcome }}
           OUTCOME_PROBE: ${{ steps.probe.outcome }}
           RELEASE_CHANGED: ${{ needs.sync.outputs.release_changed }}

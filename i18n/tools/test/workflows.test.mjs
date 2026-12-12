@@ -704,6 +704,15 @@ describe("localized-release.yml", () => {
       assert.equal(up.with.path, opt("out"));
       assert.equal(up.with.name, "web-dist");
     });
+
+    test("builds the installer and uploads it as the 'installer' artifact", () => {
+      const build = findStep(steps(), runIncludes("build-installer"), "build-installer");
+      assert.equal(build.step.run.trim(), "node i18n/tools/src/cli.mjs build-installer --install-sh install.sh --out dist-installer/install.sh");
+      const uploads = steps().filter((s) => /^actions\/upload-artifact@/.test(s.uses ?? ""));
+      const up = uploads.find((s) => s.with?.name === "installer");
+      assert.ok(up, "an upload-artifact step named installer");
+      assert.equal(up.with.path, "dist-installer/install.sh");
+    });
   });
 
   describe("binaries", () => {
@@ -792,6 +801,17 @@ describe("localized-release.yml", () => {
 
   describe("release", () => {
     const notes = () => findStep(stepsOf(doc, "release"), runIncludes("CHANGELOG.md"), "release notes").step;
+
+    test("downloads the 'installer' artifact into dist/install.sh instead of copying the repository's", () => {
+      const steps = stepsOf(doc, "release");
+      assert.ok(
+        !steps.some((s) => /cp install\.sh dist\/install\.sh/.test(s.run ?? "")),
+        "no more copying install.sh straight from the repository",
+      );
+      const dl = steps.find((s) => /^actions\/download-artifact@/.test(s.uses ?? "") && s.with?.name === "installer");
+      assert.ok(dl, "a download-artifact step named installer");
+      assert.equal(dl.with.path, "dist");
+    });
 
     test("notes get the repository from github.repository through env; body_path is that file", () => {
       assert.equal(notes().env?.REPO, "${{ github.repository }}");
@@ -892,7 +912,7 @@ describe("i18n/README.md requires every setting that keeps a workflow token from
 
 describe("continue-on-error: only on the i18n-sync gate steps", () => {
   // The gate job records every gate's outcome for the PR; a failure anywhere else must stop its job.
-  const GATE_IDS = ["go-mod", "go-build", "go-vet", "go-test", "web-npm-ci", "web-tsc", "web-test", "i18n-test", "build-locales", "embedui-smoke", "probe"];
+  const GATE_IDS = ["go-mod", "go-build", "go-vet", "go-test", "web-npm-ci", "web-tsc", "web-test", "i18n-test", "build-locales", "installer-build", "installer-smoke", "embedui-smoke", "probe"];
   for (const name of NEW_WORKFLOWS) {
     test(`${name}: no job and no other step continues on error`, () => {
       const { doc } = load(name);
@@ -1401,6 +1421,10 @@ describe("i18n-sync.yml", () => {
       for (const k of ["lock", "collect", "applyPatches"]) assert.ok(tools(syncStep(k).step), k);
     });
 
+    test("Collect step passes --install-sh ../../install.sh", () => {
+      assert.match(syncStep("collect").step.run, /node src\/cli\.mjs collect --root \.\.\/\.\.\/web\/src --out "\$RUNNER_TEMP\/collect\.json" --install-sh \.\.\/\.\.\/install\.sh/);
+    });
+
     describe("preflight", () => {
       const pre = () => syncStep("preflight").step;
       const GOOD = {
@@ -1892,6 +1916,8 @@ exit "\${FAKE_NODE_CODE:-0}"
       ["web npm test", "web-test", (s) => s["working-directory"] === "web" && s.run === "npm test"],
       ["i18n tools npm test", "i18n-test", (s) => tools(s) && s.run === "npm ci && npm test"],
       ["build-locales zh,en,ja,ko", "build-locales", (s) => /build-locales/.test(s.run ?? "")],
+      ["installer build", "installer-build", (s) => /build-installer/.test(s.run ?? "")],
+      ["installer language smoke", "installer-smoke", (s) => /bash -n/.test(s.run ?? "")],
       ["embedded dist smoke (embedui)", "embedui-smoke", (s) => /TestWebuiEmbeddedDistSmoke/.test(s.run ?? "")],
       ["self-update probe (POJUN_UPDATE_REPO)", "probe", (s) => /probe-selfupdate\.sh/.test(s.run ?? "")],
     ];
@@ -1947,6 +1973,24 @@ exit "\${FAKE_NODE_CODE:-0}"
       assert.match(gate("embedui-smoke").step.run, /grep -q -- '--- PASS: TestWebuiEmbeddedDistSmoke'/);
     });
 
+    test("installer-build: builds the installer after build-locales and before embedui-smoke, continue-on-error, running build-installer", () => {
+      const { step, i } = gate("installer-build");
+      assert.ok(tools(step));
+      assert.equal(step["continue-on-error"], true);
+      assert.match(step.run, /node src\/cli\.mjs build-installer --install-sh \.\.\/\.\.\/install\.sh --out "\$RUNNER_TEMP\/installer\/install\.sh"/);
+      assert.ok(gate("build-locales").i < i);
+      assert.ok(i < gate("embedui-smoke").i);
+    });
+
+    test("installer-smoke: checks bash -n and --lang=<L> --help for all four languages", () => {
+      const { step, i } = gate("installer-smoke");
+      assert.equal(step["continue-on-error"], true);
+      assert.match(step.run, /bash -n "\$f"/);
+      assert.match(step.run, /for L in zh en ja ko; do bash "\$f" --lang=\$L --help/);
+      assert.ok(gate("installer-build").i < i);
+      assert.ok(i < gate("embedui-smoke").i);
+    });
+
     test("probe: run-unique PROBE and localized-release's probe knobs; never POJUN_UPDATE_REPO in its env", () => {
       const { step } = gate("probe");
       assert.equal(step.env.PROBE, "ci-probe/${{ github.run_id }}-${{ github.run_attempt }}");
@@ -1972,6 +2016,12 @@ exit "\${FAKE_NODE_CODE:-0}"
       // The JSON names, in the script's order, are the names this test knows (the PR shows them).
       const names = [...script.matchAll(/^([^|\n#][^|\n]*)\|OUTCOME_/gm)].map((m) => m[1]);
       assert.deepEqual(names, GATES.map((g) => g[0]));
+    });
+
+    test("Record the gate results step passes OUTCOME_INSTALLER_BUILD and OUTCOME_INSTALLER_SMOKE", () => {
+      const { step } = record();
+      assert.equal(step.env.OUTCOME_INSTALLER_BUILD, "${{ steps.installer-build.outcome }}");
+      assert.equal(step.env.OUTCOME_INSTALLER_SMOKE, "${{ steps.installer-smoke.outcome }}");
     });
 
     test("the bundle step validates the tag and checks out sync/upstream from the bundle", () => {

@@ -77,6 +77,12 @@ jobs:
         with:
           name: web-dist
           path: server/webui/dist
+      - name: Build the installer
+        run: node i18n/tools/src/cli.mjs build-installer --install-sh install.sh --out dist-installer/install.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: dist-installer/install.sh
 
   # (2) Cross-compiled binaries with the embedded frontend, zipped.
   binaries:
@@ -215,7 +221,7 @@ jobs:
     permissions:
       contents: write # create the GitHub Release
     steps:
-      # install.sh comes from the repository, so this job checks out too.
+      # CHANGELOG.md (used below) comes from the repository, so this job checks out too.
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
@@ -229,12 +235,14 @@ jobs:
           pattern: wxapkg-tool-linux-*
           merge-multiple: true
           path: dist
+      # install.sh is a release asset: `curl -fsSL .../releases/latest/download/install.sh | sudo bash` fetches it.
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: dist
       - name: Generate checksums
         working-directory: dist
         run: sha256sum -- *.zip killwxapkg_linux_* KillWxapkg-LICENSE > SHA256SUMS
-      # install.sh is a release asset: `curl -fsSL .../releases/latest/download/install.sh | sudo bash` fetches it.
-      - name: Stage install.sh
-        run: cp install.sh dist/install.sh
       # Notes = install guide + this version's CHANGELOG section (fails if the section is missing, as upstream).
       - name: Build release notes (install guide + CHANGELOG section)
         env:

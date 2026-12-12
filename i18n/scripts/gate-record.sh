@@ -36,6 +36,8 @@ web tsc --noEmit|OUTCOME_WEB_TSC
 web npm test|OUTCOME_WEB_TEST
 i18n tools npm test|OUTCOME_I18N_TEST
 build-locales zh,en,ja,ko|OUTCOME_BUILD_LOCALES
+installer build|OUTCOME_INSTALLER_BUILD
+installer language smoke|OUTCOME_INSTALLER_SMOKE
 embedded dist smoke (embedui)|OUTCOME_EMBEDUI_SMOKE
 self-update probe (POJUN_UPDATE_REPO)|OUTCOME_PROBE
 GATES

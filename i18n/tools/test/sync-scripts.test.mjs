@@ -1018,6 +1018,8 @@ const GATE_VARS = [
   ["web npm test", "OUTCOME_WEB_TEST"],
   ["i18n tools npm test", "OUTCOME_I18N_TEST"],
   ["build-locales zh,en,ja,ko", "OUTCOME_BUILD_LOCALES"],
+  ["installer build", "OUTCOME_INSTALLER_BUILD"],
+  ["installer language smoke", "OUTCOME_INSTALLER_SMOKE"],
   ["embedded dist smoke (embedui)", "OUTCOME_EMBEDUI_SMOKE"],
   ["self-update probe (POJUN_UPDATE_REPO)", "OUTCOME_PROBE"],
 ];
@@ -1079,6 +1081,27 @@ describe("gate-record.sh", () => {
     assert.notEqual(r.code, 0);
     assert.match(r.stdout + r.stderr, /OUTCOME_GO_VET/);
     assert.equal(r.json, null);
+  });
+
+  test("installer build|OUTCOME_INSTALLER_BUILD and installer language smoke|OUTCOME_INSTALLER_SMOKE appear in gate.json, in order, after build-locales and before embedded dist smoke", async () => {
+    const r = await gateRecord();
+    assert.equal(r.code, 0, r.stderr);
+    const names = JSON.parse(r.json).map((g) => g.name);
+    const iBuild = names.indexOf("installer build");
+    const iSmoke = names.indexOf("installer language smoke");
+    const iLocales = names.indexOf("build-locales zh,en,ja,ko");
+    const iEmbedui = names.indexOf("embedded dist smoke (embedui)");
+    assert.ok(iBuild > -1 && iSmoke > -1, "both names present");
+    assert.ok(iLocales < iBuild && iBuild < iSmoke && iSmoke < iEmbedui, names.join(", "));
+  });
+
+  test("a missing OUTCOME_INSTALLER_BUILD or OUTCOME_INSTALLER_SMOKE is a wiring bug (no gate.json written)", async () => {
+    for (const v of ["OUTCOME_INSTALLER_BUILD", "OUTCOME_INSTALLER_SMOKE"]) {
+      const r = await gateRecord({ drop: [v] });
+      assert.notEqual(r.code, 0, v);
+      assert.match(r.stdout + r.stderr, new RegExp(v));
+      assert.equal(r.json, null, v);
+    }
   });
 });
 
