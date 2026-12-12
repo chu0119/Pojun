@@ -312,7 +312,8 @@ jobs:
         if: steps.sync.outputs.status == 'ready'
         working-directory: i18n/tools
         run: node src/cli.mjs lock-human-edits --repo-dir ../.. --base origin/main --branch sync/upstream --bot-author "$I18N_BOT_AUTHOR"
-      # An empty scan is a defect, not a success.
+      # An empty scan is a defect, not a success. Only web candidates count: collect.json also carries install.sh's
+      # (--install-sh), which would otherwise hide a web scan that regressed to zero.
       - name: Collect the source strings
         if: steps.sync.outputs.status == 'ready'
         working-directory: i18n/tools
@@ -320,7 +321,7 @@ jobs:
           set -euo pipefail
           node src/cli.mjs collect --root ../../web/src --out "$RUNNER_TEMP/collect.json" --install-sh ../../install.sh | tee "$RUNNER_TEMP/collect.log"
           files="$(sed -n 's/^files scanned: \([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/collect.log" | head -n 1)"
-          candidates="$(jq '.candidates | length' "$RUNNER_TEMP/collect.json")"
+          candidates="$(jq '[.candidates[] | select(.file != "install.sh")] | length' "$RUNNER_TEMP/collect.json")"
           if [ "${files:-0}" -lt 1 ] || [ "$candidates" -lt 1 ]; then
             echo "::error::collect found ${files:-0} file(s) and $candidates candidate(s) under web/src"
             exit 1
@@ -544,9 +545,16 @@ jobs:
           bash -c '. "$1" "${@:2}"' INSTALLER install.sh --help > "$RUNNER_TEMP/help-plain.txt"   # the un-packed install.sh's own help, as the zh baseline
           for L in zh en ja ko; do bash -c '. "$1" "${@:2}"' INSTALLER "$f" --lang=$L --help > "$RUNNER_TEMP/help-$L.txt"; done
           diff -q "$RUNNER_TEMP/help-plain.txt" "$RUNNER_TEMP/help-zh.txt"
-          if grep -qP '[\x{4e00}-\x{9fff}]' "$RUNNER_TEMP/help-en.txt"; then
-            echo "::error::en help still has Han text"; exit 1
-          fi
+          # Translated help must not still be the Chinese copy: no Han in en or ko; ja must have kana (kanji alone is
+          # normal Japanese). node, not grep -P: Unicode script classes need no locale there (GNU grep -P exits 2 on a
+          # non-UTF-8 one, which an `if grep` reads as "no match"), and an unreadable file throws, failing the step.
+          node -e '
+            const fs = require("fs");
+            const help = (l) => fs.readFileSync(`${process.argv[1]}/help-${l}.txt`, "utf8");
+            const fail = (m) => { console.log(`::error::${m}`); process.exitCode = 1; };
+            for (const l of ["en", "ko"]) if (/\p{Script=Han}/u.test(help(l))) fail(`${l} help still has Han text`);
+            if (!/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(help("ja"))) fail("ja help has no kana (still the Chinese copy)");
+          ' "$RUNNER_TEMP"
       - name: Embedded locale dist smoke test
         id: embedui-smoke
         continue-on-error: true

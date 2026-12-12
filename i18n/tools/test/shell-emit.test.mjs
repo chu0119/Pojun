@@ -86,6 +86,37 @@ describe("unusable translations stay Chinese and are tallied", () => {
     assert.equal(tally.rewritten, 1);
   });
 
+  // A heredoc unit is one body line. A newline in its translation would end that line early, and the next injected
+  // line could be the heredoc's own delimiter: everything after it, up to the real delimiter, would then run as shell
+  // code in a script run under sudo. No escaping can make a newline safe there, so the translation is refused.
+  test("heredoc: a translation containing a newline is refused (invalid), never spliced into the body", () => {
+    const c = cand("用法说明文字", { quote: "heredoc", position: "shell-heredoc" });
+    const { text, tally } = emitOne(c, "usage\nEOF\ntouch /tmp/pwned\ncat <<EOF", "en", { locked: true });
+    assert.equal(text, null);
+    assert.deepEqual(tally.unrewritten, { missing: 0, invalid: 1, "crossed-tags": 0, "reorder-impure": 0 });
+  });
+
+  test("inside double or single quotes a newline is literal text and is allowed (install.sh:388 is a two-line message)", () => {
+    const dq = cand("第一行\n  第二行");
+    assert.equal(emitOne(dq, "first line\n  second line").text, "first line\n  second line");
+    const sq = cand("第一行\n第二行", { quote: "single" });
+    assert.equal(emitOne(sq, "first line\nsecond line").text, "first line\nsecond line");
+  });
+
+  test("any other control character (CR, ESC, NUL) is refused in every quote kind: none belongs in installer text", () => {
+    for (const quote of ["double", "single", "heredoc"]) {
+      for (const ctl of ["\r", "\x1b[2J", "\0"]) {
+        const { text, tally } = emitOne(cand("清屏测试", { quote }), `clear${ctl}test`);
+        assert.equal(text, null, `${quote} ${JSON.stringify(ctl)}`);
+        assert.equal(tally.unrewritten.invalid, 1);
+      }
+    }
+  });
+
+  test("a tab is ordinary text and is allowed", () => {
+    assert.equal(emitOne(cand("列\t列", { quote: "heredoc", position: "shell-heredoc" }), "col\tcol").text, "col\tcol");
+  });
+
   test("zh is the identity: it always returns null and tallies nothing", () => {
     const emit = shellEmitter("zh", catalog({ 是: { en: "yes" } }));
     assert.equal(emit(cand("是")), null);

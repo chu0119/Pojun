@@ -51,6 +51,13 @@ describe("collectShellFile on the real install.sh (Task 2)", () => {
     for (const c of result.candidates) assert.ok(!c.key.includes("POSTGRES_PASSWORD"));
   });
 
+  test("no real double-quoted or heredoc candidate's key keeps a raw `$`: every expansion is a placeholder (or the unit is a skip)", () => {
+    // A raw `$` in such a key would be escaped by the emitter and printed literally in every translated copy (the
+    // `${mem_mb:-?}` / `${base%%...}` / `$0` shapes): see makeCandidate in extract/shell.mjs.
+    const raw = result.candidates.filter((c) => c.quote !== "single" && c.key.includes("$"));
+    assert.deepEqual(raw.map((c) => `${c.line}: ${c.key}`), []);
+  });
+
   test("no real candidate's key is free of Han characters", () => {
     for (const c of result.candidates) assert.ok(HAN.test(c.key), `${c.file}:${c.line} ${JSON.stringify(c.key)}`);
   });

@@ -705,9 +705,12 @@ describe("localized-release.yml", () => {
       assert.equal(up.with.name, "web-dist");
     });
 
-    test("builds the installer and uploads it as the 'installer' artifact", () => {
+    test("builds the installer, refusing an unseeded catalog (--require-translations), and uploads it as the 'installer' artifact", () => {
       const build = findStep(steps(), runIncludes("build-installer"), "build-installer");
-      assert.equal(build.step.run.trim(), "node i18n/tools/src/cli.mjs build-installer --install-sh install.sh --out dist-installer/install.sh");
+      assert.equal(
+        build.step.run.trim(),
+        "node i18n/tools/src/cli.mjs build-installer --install-sh install.sh --out dist-installer/install.sh --require-translations",
+      );
       const uploads = steps().filter((s) => /^actions\/upload-artifact@/.test(s.uses ?? ""));
       const up = uploads.find((s) => s.with?.name === "installer");
       assert.ok(up, "an upload-artifact step named installer");
@@ -1686,6 +1689,25 @@ exit "\${FAKE_NODE_CODE:-0}"
         const r = await runWithFakeNode(run(), { env: { FAKE_NODE_STDOUT: "files scanned: 216\n", FAKE_NODE_OUT_JSON: json(2), FAKE_NODE_CODE: "1" } });
         assert.notEqual(r.code, 0);
       });
+      // collect also runs with --install-sh, so collect.json carries install.sh's ~235 candidates too: they must not
+      // count, or a web scan that regressed to zero would pass on the installer's strings alone.
+      const mixed = (web, installer) =>
+        JSON.stringify({
+          candidates: [
+            ...Array.from({ length: web }, (_, i) => ({ key: `w${i}`, file: "app/page.tsx" })),
+            ...Array.from({ length: installer }, (_, i) => ({ key: `i${i}`, file: "install.sh" })),
+          ],
+          skipped: [],
+        });
+      test("0 web candidates but 235 from install.sh: fails", async () => {
+        const r = await runWithFakeNode(run(), { env: { FAKE_NODE_STDOUT: "files scanned: 216\n", FAKE_NODE_OUT_JSON: mixed(0, 235) } });
+        assert.notEqual(r.code, 0);
+        assert.match(r.stdout, /::error::collect found 216 file\(s\) and 0 candidate\(s\) under web\/src/);
+      });
+      test("2 web candidates and 235 from install.sh: passes", async () => {
+        const r = await runWithFakeNode(run(), { env: { FAKE_NODE_STDOUT: "files scanned: 216\n", FAKE_NODE_OUT_JSON: mixed(2, 235) } });
+        assert.equal(r.code, 0, r.stdout + r.stderr);
+      });
     });
 
     /**
@@ -2000,6 +2022,56 @@ exit "\${FAKE_NODE_CODE:-0}"
       assert.match(step.run, /bash -c '\. "\$1" "\$\{@:2\}"' INSTALLER install\.sh --help > "\$RUNNER_TEMP\/help-plain\.txt"/);
       assert.match(step.run, /for L in zh en ja ko; do bash -c '\. "\$1" "\$\{@:2\}"' INSTALLER "\$f" --lang=\$L --help > "\$RUNNER_TEMP\/help-\$L\.txt"; done/);
       assert.match(step.run, /diff -q "\$RUNNER_TEMP\/help-plain\.txt" "\$RUNNER_TEMP\/help-zh\.txt"/);
+    });
+
+    // The step itself, run against a fake plain and packed installer whose help text per language comes from the
+    // environment: en and ko must have no Han, ja must have kana (kanji alone is normal Japanese, so Han proves
+    // nothing there), and a check that cannot read its input must fail the step, never read as "no match" (the old
+    // `if grep -qP` passed whenever grep itself errored, as GNU grep -P does under a non-UTF-8 locale).
+    describe("installer-smoke: the Han / kana check, run", () => {
+      const HELP = { en: "Usage: install.sh [options]", ja: "使い方: install.sh [オプション]", ko: "사용법: install.sh [옵션]" };
+      const FAKE_PACKED = `L=""; for a in "$@"; do case "$a" in --lang=*) L="\${a#--lang=}" ;; esac; done
+case "$L" in zh) echo "用法: install.sh [选项]" ;; en) echo "$FAKE_EN" ;; ja) echo "$FAKE_JA" ;; ko) echo "$FAKE_KO" ;; esac
+if [ "$L" = ko ] && [ -n "\${FAKE_KO_DIR:-}" ]; then rm -f "$RUNNER_TEMP/help-ko.txt"; mkdir "$RUNNER_TEMP/help-ko.txt"; fi
+`;
+      async function smoke(help, extraEnv = {}) {
+        const cwd = await tmp("pojun-wf-smoke-");
+        await writeFile(join(cwd, "install.sh"), 'echo "用法: install.sh [选项]"\n');
+        await mkdir(join(cwd, "installer"));
+        await writeFile(join(cwd, "installer", "install.sh"), FAKE_PACKED);
+        const env = { RUNNER_TEMP: cwd, FAKE_EN: help.en, FAKE_JA: help.ja, FAKE_KO: help.ko, ...extraEnv };
+        return runStep(gate("installer-smoke").step.run, cwd, env);
+      }
+
+      test("translated en/ja/ko help: passes", async () => {
+        const r = await smoke(HELP);
+        assert.equal(r.code, 0, r.stdout + r.stderr);
+      });
+      test("en help with Han left: fails", async () => {
+        const r = await smoke({ ...HELP, en: "Usage: 用法" });
+        assert.notEqual(r.code, 0);
+        assert.match(r.stdout, /::error::en help still has Han text/);
+      });
+      test("ko help with Han left: fails", async () => {
+        const r = await smoke({ ...HELP, ko: "사용법 用法" });
+        assert.notEqual(r.code, 0);
+        assert.match(r.stdout, /::error::ko help still has Han text/);
+      });
+      test("ja help with kanji but no kana (still the Chinese copy): fails", async () => {
+        const r = await smoke({ ...HELP, ja: "用法: install.sh [选项]" });
+        assert.notEqual(r.code, 0);
+        assert.match(r.stdout, /::error::ja help has no kana/);
+      });
+      test("a help file the check cannot read fails the step instead of passing it", async () => {
+        // FAKE_KO_DIR: the fake replaces ko's help file with a directory, which the check cannot read.
+        const r = await smoke(HELP, { FAKE_KO_DIR: "1" });
+        assert.notEqual(r.code, 0);
+      });
+      test("no Han check passes on a non-UTF-8 locale by mistake: LC_ALL=C still fails an en help with Han", async () => {
+        const r = await smoke({ ...HELP, en: "Usage: 用法" }, { LC_ALL: "C", LANG: "C" });
+        assert.notEqual(r.code, 0);
+        assert.match(r.stdout, /::error::en help still has Han text/);
+      });
     });
 
     test("probe: run-unique PROBE and localized-release's probe knobs; never POJUN_UPDATE_REPO in its env", () => {

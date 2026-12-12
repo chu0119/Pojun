@@ -14,15 +14,18 @@
 
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildInstaller, extractCopy, pack } from "../src/build-installer.mjs";
+import { buildInstaller, checkRebuiltStructure, extractCopy, pack } from "../src/build-installer.mjs";
+import { collectShellFile } from "../src/extract/shell.mjs";
+import { FILLERS, synthCatalog } from "./helpers/synth-catalog.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+const CLI = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
 const REAL_CATALOG = fileURLToPath(new URL("../../catalog.jsonl", import.meta.url));
 const REAL_GLOSSARY = fileURLToPath(new URL("../../glossary.yml", import.meta.url));
 
@@ -153,6 +156,43 @@ describe("the chooser", () => {
     assert.equal(r.code, 42);
   });
 
+  // ---- the temp copy is removed on every exit path ------------------------------------------------------------
+  // The chosen copy is written to ${TMPDIR}/pojun-install.XXXXXX. Ctrl-C (SIGINT to the whole process group) or a
+  // SIGTERM while the copy runs must not leave it behind, and the copy's exit status must still be the chooser's.
+  // Without the HUP/INT/TERM traps (EXIT alone) the signal cases leaked about 3% of the time under load: a single
+  // run can pass by luck, which is why chooser.mjs records the stress measurement, not just this test.
+  describe("temp copy cleanup", () => {
+    const leftovers = (tmpDir) => readdirSync(tmpDir).filter((n) => n.startsWith("pojun-install."));
+
+    test("a normal exit removes it and keeps the copy's exit code", async () => {
+      const tmpDir = await mkdtemp(join(dir, "tmp-exit-"));
+      const path = await write("cleanup-exit.sh", fakePacked({ en: "exit 7\n" }));
+      const r = await runChooser(path, ["--lang=en"], { TMPDIR: tmpDir });
+      assert.equal(r.code, 7);
+      assert.deepEqual(leftovers(tmpDir), []);
+    });
+
+    for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) {
+      test(`${signal} to the process group while the copy runs removes it`, async () => {
+        const tmpDir = await mkdtemp(join(dir, `tmp-${signal}-`));
+        // The copy writes READY once it is running: the temp file alone appears at mktemp, before the trap is set.
+        const ready = join(dir, `ready-${signal}`);
+        const path = await write(`cleanup-${signal}.sh`, fakePacked({ en: ': > "$READY"\nsleep 30\n' }));
+        const env = { PATH: process.env.PATH, TMPDIR: tmpDir, READY: ready };
+        const child = spawn("bash", [path, "--lang=en"], { env, detached: true, stdio: "ignore" });
+        const exited = new Promise((resolveExit) => child.on("exit", (c, s) => resolveExit({ code: c, signal: s })));
+        // Bounded poll (no fixed sleep): wait until the copy is running.
+        for (let i = 0; i < 200 && !existsSync(ready); i++) await new Promise((r) => setTimeout(r, 50));
+        assert.ok(existsSync(ready), "the copy should have started");
+        assert.equal(leftovers(tmpDir).length, 1, "the copy should be on disk while it runs");
+        process.kill(-child.pid, signal); // the whole group, as a terminal's Ctrl-C does
+        const { code: exitCode, signal: exitSignal } = await exited;
+        assert.deepEqual({ exitCode, exitSignal }, { exitCode: code, exitSignal: null }, "the chooser's own trap exits 130/143");
+        assert.deepEqual(leftovers(tmpDir), []);
+      });
+    }
+  });
+
   test("$0 inside the chosen copy is the chooser script's own path, not the temp file's", async () => {
     const path = await write("zero.sh", fakePacked({ en: 'echo "ZERO=$0"\n' }));
     const r = await runChooser(path, [], { LANG: "en_US.UTF-8" });
@@ -243,6 +283,49 @@ describe("buildInstaller", () => {
     assert.equal(existsSync(out), false, "nothing should be written when a self-check fails");
   });
 
+  test("a heredoc translation that smuggles in a newline cannot inject shell code: the row is refused, the build stays Chinese there, and nothing runs", async () => {
+    // The payload closes usage()'s own `cat <<EOF` early, runs a command, then reopens a heredoc that swallows the
+    // real EOF: the candidate count, every position, `bash -n` and the packing round-trip are all unchanged by it, so
+    // none of the original three self-checks can see it. (POJUN_I18N_EN, the packing delimiter, is a weaker payload:
+    // pack() already refuses a line equal to it.) locked: true so length-ratio cannot reject it for the wrong reason.
+    const installSh = join(dir, "inject-install.sh");
+    await writeFile(installSh, fixtureInstallSh({ usageLines: ["你好吗"] }));
+    const marker = join(dir, "PWNED");
+    const catalogPath = join(dir, "inject-catalog.jsonl");
+    await writeCatalog(catalogPath, [{ k: "你好吗", en: `hi\nEOF\ntouch ${marker}\ncat <<EOF`, locked: true }]);
+    const out = join(dir, "inject-out.sh");
+    const result = await buildInstaller({ installSh, out, catalogPath });
+    assert.equal(result.tally.en.rewritten, 0);
+    assert.equal(result.tally.en.unrewritten.invalid, 1);
+    const r = await runChooser(out, ["--lang=en"], {});
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(existsSync(marker), false, "the injected command must never run");
+    assert.match(r.stdout, /你好吗/, "the refused line stays in Chinese");
+  });
+
+  // The emitter refuses the newline payload above, but the self-check must not depend on that: whatever an escaping
+  // mistake (today's or a future one) lets through, a rebuilt copy may differ from install.sh only inside candidate
+  // spans. These copies are made by hand, bypassing the emitter, the way a future emitter bug would make them.
+  describe("checkRebuiltStructure: every byte outside the candidate spans is the source's", () => {
+    const source = fixtureInstallSh({ usageLines: ["你好吗"] });
+
+    test("a heredoc line split by a newline into delimiter + command + reopened heredoc is caught, though the candidate count is unchanged", () => {
+      const copy = source.replace("你好吗", "hi\nEOF\ntouch /tmp/pwned\ncat <<EOF");
+      assert.throws(() => checkRebuiltStructure(source, copy, "en"), /outside the candidate spans/);
+    });
+
+    test("one command appended to an ordinary line, no span touched, is caught", () => {
+      const copy = source.replace(/\nusage\n$/, "\nusage; touch /tmp/pwned\n");
+      assert.notEqual(copy, source);
+      assert.throws(() => checkRebuiltStructure(source, copy, "en"), /outside the candidate spans/);
+    });
+
+    test("a copy that changes only span contents passes", () => {
+      const copy = source.replace("你好吗", "how are you").replace("测试测试测试测试测试", 'say \\"hi\\"');
+      assert.doesNotThrow(() => checkRebuiltStructure(source, copy, "en"));
+    });
+  });
+
   test("the flag-plus-padding substring of every usage() line is byte-identical across all four built copies", async () => {
     const installSh = join(dir, "flags-install.sh");
     const alpha = "  --alpha=X   你好世界一二三四五六";
@@ -286,6 +369,60 @@ describe("buildInstaller", () => {
     assert.equal(existsSync(out), false, "nothing should be written when packing fails");
   });
 
+  // A release built before install.sh's strings are seeded would offer en/ja/ko and run the Chinese copy for all of
+  // them. localized-release.yml passes --require-translations so that build fails instead of shipping.
+  describe("requireTranslations (the release guard)", () => {
+    const run = async (name, rows, requireTranslations) => {
+      const installSh = join(dir, `${name}-install.sh`);
+      await writeFile(installSh, fixtureInstallSh());
+      const catalogPath = join(dir, `${name}-catalog.jsonl`);
+      await writeCatalog(catalogPath, rows);
+      const out = join(dir, `${name}-out.sh`);
+      return { out, build: buildInstaller({ installSh, out, catalogPath, requireTranslations }) };
+    };
+    const both = { en: "test test test test test", ja: "テストテストテストテスト", ko: "테스트 테스트 테스트 테스트" };
+
+    test("an unseeded catalog (nothing translated) fails the build and writes nothing", async () => {
+      const { out, build } = await run("unseeded", [], true);
+      await assert.rejects(build, /translated for en, ja, ko \(.*seed/);
+      assert.equal(existsSync(out), false);
+    });
+
+    test("a language with nothing translated fails it, naming only that language", async () => {
+      const { build } = await run("partial", [{ k: "你好吗", en: "how are you" }, { k: "测试测试测试测试测试", en: both.en, ja: both.ja }], true);
+      await assert.rejects(build, /translated for ko \(/);
+    });
+
+    test("every language with at least one translation passes", async () => {
+      const { out, build } = await run("seeded", [{ k: "测试测试测试测试测试", ...both }], true);
+      await build;
+      assert.equal(existsSync(out), true);
+    });
+
+    test("off by default: the sync gate and local builds still build an unseeded catalog", async () => {
+      const { out, build } = await run("default", [], undefined);
+      await build;
+      assert.equal(existsSync(out), true);
+    });
+
+    test("cli: --require-translations exits 1 on an unseeded catalog; without it, exit 0", async () => {
+      const installSh = join(dir, "cli-install.sh");
+      await writeFile(installSh, fixtureInstallSh());
+      const catalogPath = join(dir, "cli-catalog.jsonl");
+      await writeFile(catalogPath, "");
+      const cli = (extra) =>
+        new Promise((resolveRun) => {
+          const args = [CLI, "build-installer", "--install-sh", installSh, "--out", join(dir, "cli-out.sh"), "--catalog", catalogPath, ...extra];
+          execFile(process.execPath, args, (err, stdout, stderr) => resolveRun({ code: err ? err.code : 0, stdout, stderr }));
+        });
+      const guarded = await cli(["--require-translations"]);
+      assert.equal(guarded.code, 1, guarded.stderr);
+      assert.match(guarded.stderr, /seed/);
+      const plain = await cli([]);
+      assert.equal(plain.code, 0, plain.stderr);
+    });
+  });
+
   test("building from the real install.sh and the real catalog produces a packed file that passes bash -n and, for every of zh/en/ja/ko, --lang=<L> --help exits 0 and prints the POJUN banner", async () => {
     const installSh = join(REPO_ROOT, "install.sh");
     const out = join(dir, "real-out.sh");
@@ -305,5 +442,68 @@ describe("buildInstaller", () => {
       assert.equal(r.code, 0, `--lang=${lang} --help`);
       assert.match(r.stdout, /POJUN/, `--lang=${lang} --help should print the POJUN banner`);
     }
+  });
+
+  // The real catalog has no install.sh translations yet, so the test above builds en/ja/ko byte-identical to zh and
+  // can never see an escaping bug. This one translates EVERY real candidate (synth-catalog.mjs: each Han character
+  // becomes a filler, so the text really changes but stays predictable): the help each language prints must then be
+  // exactly zh's help with each Han character replaced by that filler. Anything the rebuild got wrong in the usage
+  // text — a live expansion such as usage()'s `$0` printed literally, a doubled escape — breaks that equality.
+  describe("the real install.sh against a synthetic catalog that translates every candidate", () => {
+    const helpOf = (out, lang) =>
+      new Promise((resolveRun) => {
+        execFile(
+          "bash",
+          [out, `--lang=${lang}`, "--help"],
+          { env: { PATH: process.env.PATH }, timeout: 10000, detached: true },
+          (err, stdout, stderr) => resolveRun({ code: err ? (err.code ?? null) : 0, stdout, stderr }),
+        );
+      });
+    let source;
+    let candidates;
+    let rows;
+    test.before(async () => {
+      source = await readFile(join(REPO_ROOT, "install.sh"), "utf8");
+      candidates = collectShellFile("install.sh", source).candidates;
+      rows = synthCatalog(candidates.map((c) => c.key)).toJsonl().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    });
+    const writeRows = (path, list) => writeFile(path, `${list.map((r) => JSON.stringify(r)).join("\n")}\n`);
+
+    test("every language's --help is zh's with each Han character replaced by its filler: no Han left, $0 expanded, no raw ${", async () => {
+      const catalogPath = join(dir, "synth-catalog.jsonl");
+      await writeRows(catalogPath, rows);
+      const out = join(dir, "synth-out.sh");
+      const { tally } = await buildInstaller({ installSh: join(REPO_ROOT, "install.sh"), out, catalogPath });
+      for (const lang of ["en", "ja", "ko"]) {
+        assert.equal(tally[lang].rewritten, candidates.length, `${lang}: every candidate rewritten`);
+      }
+      const zh = await helpOf(out, "zh");
+      assert.equal(zh.code, 0, zh.stderr);
+      for (const [lang, filler] of Object.entries(FILLERS)) {
+        const r = await helpOf(out, lang);
+        assert.equal(r.code, 0, r.stderr);
+        assert.doesNotMatch(r.stdout, /\p{Script=Han}/u, `${lang} help has Han left`);
+        assert.ok(r.stdout.includes(out), `${lang}: usage()'s $0 is expanded to the script's own path`);
+        assert.doesNotMatch(r.stdout, /\$0|\$\{/, `${lang}: a shell expansion was printed literally`);
+        assert.equal(r.stdout, zh.stdout.replace(/\p{Script=Han}/gu, filler), `${lang} help`);
+      }
+    });
+
+    test("one usage() line's en translation carrying a newline + command is refused: the build succeeds, that line stays Chinese, and nothing runs", async () => {
+      const usage = candidates.find((c) => c.position === "shell-heredoc" && c.key.startsWith("用法"));
+      assert.ok(usage, "usage()'s 用法 line is a candidate");
+      const marker = join(dir, "SYNTH-PWNED");
+      const poisoned = rows.map((r) => (r.k === usage.key ? { ...r, locked: true, en: `${r.en}\nEOF\ntouch ${marker}\ncat <<EOF` } : r));
+      const catalogPath = join(dir, "synth-poisoned-catalog.jsonl");
+      await writeRows(catalogPath, poisoned);
+      const out = join(dir, "synth-poisoned-out.sh");
+      const { tally } = await buildInstaller({ installSh: join(REPO_ROOT, "install.sh"), out, catalogPath });
+      assert.equal(tally.en.unrewritten.invalid, 1);
+      assert.equal(tally.en.rewritten, candidates.length - 1);
+      const r = await helpOf(out, "en");
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(existsSync(marker), false, "the injected command must never run");
+      assert.match(r.stdout, /用法/, "the refused line stays in Chinese");
+    });
   });
 });

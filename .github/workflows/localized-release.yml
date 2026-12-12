@@ -77,8 +77,10 @@ jobs:
         with:
           name: web-dist
           path: server/webui/dist
+      # --require-translations: fails (writing nothing) when en, ja or ko has no installer string translated, rather
+      # than ship a chooser that offers those languages and runs the Chinese copy for each.
       - name: Build the installer
-        run: node i18n/tools/src/cli.mjs build-installer --install-sh install.sh --out dist-installer/install.sh
+        run: node i18n/tools/src/cli.mjs build-installer --install-sh install.sh --out dist-installer/install.sh --require-translations
       - uses: actions/upload-artifact@v4
         with:
           name: installer

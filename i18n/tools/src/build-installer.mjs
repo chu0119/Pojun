@@ -35,12 +35,15 @@ const INVOCATION = 'pojun_i18n_main "$@"';
  * Build the packed installer: read `installSh`, build a zh (verbatim) and a rewritten en/ja/ko copy of it, pack
  * them behind the chooser, self-check all four (bash -n, a structural re-extraction comparison, and a round-trip
  * through the actual packed bytes), then write the result to `out`.
- * @param {{installSh: string, out: string, catalogPath: string, glossaryPath?: string}} a
+ * `requireTranslations` (the release's guard, off by default): fail when any of en/ja/ko has no string translated
+ * at all — an unseeded catalog would otherwise ship a chooser whose en/ja/ko copies are the Chinese one.
+ * @param {{installSh: string, out: string, catalogPath: string, glossaryPath?: string, requireTranslations?: boolean}} a
  * @returns {Promise<{tally: Record<"en"|"ja"|"ko", import("./emit.mjs").Tally>, bytes: number}>}
- * @throws {Error} on a delimiter collision (from pack) or a self-check violation (bash -n, re-extraction
- *   mismatch, or a packing round-trip mismatch); nothing is written to `out` in that case
+ * @throws {Error} on a delimiter collision (from pack), a self-check violation (bash -n, re-extraction
+ *   mismatch, or a packing round-trip mismatch), or an untranslated language under requireTranslations; nothing is
+ *   written to `out` in that case
  */
-export async function buildInstaller({ installSh, out, catalogPath, glossaryPath }) {
+export async function buildInstaller({ installSh, out, catalogPath, glossaryPath, requireTranslations = false }) {
   const source = await readFile(installSh, "utf8");
   const catalog = await loadCatalog(catalogPath);
   const glossary = glossaryPath ? await loadGlossary(glossaryPath) : { terms: [] };
@@ -54,6 +57,15 @@ export async function buildInstaller({ installSh, out, catalogPath, glossaryPath
     const emit = shellEmitter(locale, catalog, { glossary });
     copies[locale] = rewriteFile(source, candidates, emit);
     tally[locale] = emit.tally;
+  }
+  if (requireTranslations) {
+    const untranslated = ["en", "ja", "ko"].filter((l) => tally[l].rewritten === 0);
+    if (untranslated.length > 0) {
+      throw new Error(
+        `no install.sh string is translated for ${untranslated.join(", ")} (0 of ${candidates.length} rewritten): ` +
+          `seed the catalog's installer strings before a release (i18n/README.md, "Installer build")`,
+      );
+    }
   }
 
   const packed = pack(copies); // throws on a delimiter collision, before any self-check runs
@@ -73,7 +85,10 @@ export async function buildInstaller({ installSh, out, catalogPath, glossaryPath
  *    Han-gate to recognize, so both sides turn it off — the baseline must too, or an always-non-Han structural unit
  *    that is invisible under the default gate, such as a printf format string with no Chinese in it, would appear
  *    only on the rebuilt side and look like a spurious extra candidate). A mismatch means an escaping mistake
- *    shifted or merged spans.
+ *    shifted or merged spans. Then every byte outside those spans must equal the source's (checkRebuiltStructure):
+ *    a translation may change text inside a quoted string or a heredoc line, never shell code. This is what catches
+ *    a span that ends early and smuggles code out in a way that keeps the count unchanged (a newline that closes a
+ *    heredoc and reopens one after the code), whatever escaping gap let it through.
  *  - Round-tripping `packed` recovers each of the four copies byte-for-byte: `packed` is sourced (its invocation
  *    line stripped first, so `pojun_i18n_main` itself never runs — only the chooser's function definitions and the
  *    four pojun_i18n_copy_<locale> functions are loaded), each copy function is then called on its own and its
@@ -97,26 +112,7 @@ async function selfCheck(source, copies, packed) {
       }
     }
 
-    const baseline = collectShellFile(FILE, source, { requireHan: false }).candidates;
-    for (const locale of ["en", "ja", "ko"]) {
-      const rebuilt = collectShellFile(FILE, copies[locale], { requireHan: false }).candidates;
-      if (rebuilt.length !== baseline.length) {
-        throw new Error(
-          `built ${locale} copy: re-extraction found ${rebuilt.length} candidate(s), expected ${baseline.length} ` +
-            `(an escaping mistake likely shifted or merged spans)`,
-        );
-      }
-      for (let i = 0; i < baseline.length; i++) {
-        const a = baseline[i];
-        const b = rebuilt[i];
-        if (a.position !== b.position || a.quote !== b.quote || a.printfFormat !== b.printfFormat) {
-          throw new Error(
-            `built ${locale} copy: candidate ${i} (${a.file}:${a.line} in install.sh) does not match after rebuild ` +
-              `(position/quote/printfFormat changed: an escaping mistake likely shifted or merged spans)`,
-          );
-        }
-      }
-    }
+    for (const locale of ["en", "ja", "ko"]) checkRebuiltStructure(source, copies[locale], locale);
 
     for (const locale of LOCALES) {
       const extracted = await extractCopy(packed, locale);
@@ -126,6 +122,50 @@ async function selfCheck(source, copies, packed) {
     }
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The re-extraction check of selfCheck, for one rebuilt copy: see selfCheck's doc. Exported so a test can feed it a
+ * hand-made copy that no emitter would produce (the emitter refuses what it can, so this is the net behind it).
+ * @param {string} source
+ * @param {string} copy
+ * @param {"en"|"ja"|"ko"} locale
+ * @throws {Error} on a violation
+ */
+export function checkRebuiltStructure(source, copy, locale) {
+  const baseline = collectShellFile(FILE, source, { requireHan: false }).candidates;
+  const rebuilt = collectShellFile(FILE, copy, { requireHan: false }).candidates;
+  if (rebuilt.length !== baseline.length) {
+    throw new Error(
+      `built ${locale} copy: re-extraction found ${rebuilt.length} candidate(s), expected ${baseline.length} ` +
+        `(an escaping mistake likely shifted or merged spans)`,
+    );
+  }
+  for (let i = 0; i < baseline.length; i++) {
+    const a = baseline[i];
+    const b = rebuilt[i];
+    if (a.position !== b.position || a.quote !== b.quote || a.printfFormat !== b.printfFormat) {
+      throw new Error(
+        `built ${locale} copy: candidate ${i} (${a.file}:${a.line} in install.sh) does not match after rebuild ` +
+          `(position/quote/printfFormat changed: an escaping mistake likely shifted or merged spans)`,
+      );
+    }
+  }
+  // Gap i is the text before span i (gap n: after the last span). Each must be byte-identical on both sides.
+  let from = 0;
+  let fromRebuilt = 0;
+  for (let i = 0; i <= baseline.length; i++) {
+    const to = i < baseline.length ? baseline[i].start : source.length;
+    const toRebuilt = i < rebuilt.length ? rebuilt[i].start : copy.length;
+    if (source.slice(from, to) !== copy.slice(fromRebuilt, toRebuilt)) {
+      const where = i < baseline.length ? `before candidate ${i} (install.sh:${baseline[i].line})` : "after the last candidate";
+      throw new Error(`built ${locale} copy differs from install.sh outside the candidate spans, ${where}: a translation changed shell code`);
+    }
+    if (i < baseline.length) {
+      from = baseline[i].end;
+      fromRebuilt = rebuilt[i].end;
+    }
   }
 }
 

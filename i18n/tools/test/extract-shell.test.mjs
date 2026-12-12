@@ -153,3 +153,67 @@ test("no Han anywhere in a heredoc body line: invisible, not even a skip; requir
   assert.equal(r.candidates[0].key, "{0}");
   assert.deepEqual(r.candidates[0].args, ["$msg"]);
 });
+
+// ---- special parameters and parameter-expansion operators -------------------------------------------------
+// A `$` the key builder does not turn into a placeholder stays in the key as text. The emitter then escapes every
+// `$` in a translation's text (so a translation cannot add an expansion of its own), which also kills the original
+// one: every translated copy would print a literal `$0` or `${disk_free_gb:-?}`. So: special parameters become
+// placeholders like `$VAR`; anything else left unrecognized makes the unit a skip, never a candidate.
+
+test("heredoc: usage()'s `$0` (install.sh:71) becomes a placeholder, so each translation re-emits it live", () => {
+  const r = collectShellFile("install.sh", "usage(){\n  cat <<EOF\n用法: $0 [选项]\nEOF\n}\n");
+  assert.equal(r.skipped.length, 0);
+  assert.equal(r.candidates.length, 1);
+  assert.equal(r.candidates[0].key, "用法: {0} [选项]");
+  assert.deepEqual(r.candidates[0].args, ["$0"]);
+});
+
+test("every special parameter ($0-$9 $# $@ $* $? $! $- $$, bare or braced) becomes a placeholder", () => {
+  for (const p of ["$0", "$1", "$9", "$#", "$@", "$*", "$?", "$!", "$-", "$$", "${0}", "${#}", "${@}", "${?}"]) {
+    const r = collectShellFile("install.sh", `die "参数 ${p} 无效"`);
+    assert.equal(r.skipped.length, 0, p);
+    assert.equal(r.candidates.length, 1, p);
+    assert.equal(r.candidates[0].key, "参数 {0} 无效", p);
+    assert.deepEqual(r.candidates[0].args, [p]);
+  }
+});
+
+test("a parameter-expansion operator (install.sh:367/378/987 shapes and others) makes the unit a shell-unsupported skip, in double quotes and in a heredoc", () => {
+  const shapes = ["${mem_mb:-?}", "${disk_free_gb:-?}", "${base%%/https://github.com}", "${x#pre}", "${#port}", "${v,,}", "${a[@]}", "${10}", "$'x'"];
+  for (const e of shapes) {
+    const dq = collectShellFile("install.sh", `info "剩余 ${e}G"`);
+    assert.deepEqual(dq.candidates, [], `double ${e}`);
+    assert.deepEqual(dq.skipped.map((s) => s.reason), ["shell-unsupported"], `double ${e}`);
+    const hd = collectShellFile("install.sh", `cat <<EOF\n剩余 ${e}G\nEOF\n`);
+    assert.deepEqual(hd.candidates, [], `heredoc ${e}`);
+    assert.deepEqual(hd.skipped.map((s) => s.reason), ["shell-unsupported"], `heredoc ${e}`);
+  }
+});
+
+test("a simple `${var}` next to an unsupported one does not rescue the unit (install.sh:378 shape)", () => {
+  const r = collectShellFile("install.sh", 'info "磁盘（${df_path}）: 剩余 ${disk_free_gb:-?}G"');
+  assert.deepEqual(r.candidates, []);
+  assert.deepEqual(r.skipped.map((s) => [s.line, s.reason]), [[1, "shell-unsupported"]]);
+});
+
+test("an escaped `\\$` is still literal text, not an unsupported `$` (install.sh:87 shape)", () => {
+  const r = collectShellFile("install.sh", "cat <<EOF\n  --install-proxy=URL    安装期出网代理（默认取 \\$HTTPS_PROXY）\nEOF\n");
+  assert.equal(r.skipped.length, 0);
+  assert.equal(r.candidates[0].key, "安装期出网代理（默认取 {0}HTTPS_PROXY）");
+  assert.deepEqual(r.candidates[0].args, ["\\$"]);
+});
+
+test("inside single quotes `$` is literal text with no expansion to lose: the unit stays a candidate", () => {
+  const r = collectShellFile("install.sh", "echo '费用 $ 美元'");
+  assert.equal(r.skipped.length, 0);
+  assert.equal(r.candidates[0].key, "费用 $ 美元");
+});
+
+test("heredoc: an escaped backslash before a real expansion (`\\\\$VAR`) keeps the expansion a placeholder", () => {
+  // In an unquoted heredoc `\\` is one literal backslash and the `$VAR` after it still expands. Reading it as `\`
+  // then an escaped `\$` would leave `VAR` as text and print `$VAR` literally once translated.
+  const r = collectShellFile("install.sh", "cat <<EOF\n路径 \\\\$DIR 下\nEOF\n");
+  assert.equal(r.skipped.length, 0);
+  assert.equal(r.candidates[0].key, "路径 {0}{1} 下");
+  assert.deepEqual(r.candidates[0].args, ["\\\\", "$DIR"]);
+});

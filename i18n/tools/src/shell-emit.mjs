@@ -12,6 +12,13 @@ import { validateTranslation } from "./validate.mjs";
 
 const LANGS = new Set(["en", "ja", "ko"]);
 
+// Control characters a translation may not carry into install.sh, by quote kind. A heredoc unit is one body line: a
+// newline would end it early, and the next line could be that heredoc's own delimiter, making everything after it
+// shell code (no escaping makes a newline safe there). Inside double or single quotes a newline is literal text
+// (install.sh:388 is a two-line message). Every other C0 control character and DEL (CR, ESC sequences, NUL) is
+// refused everywhere; tab is ordinary text. A refused translation is "invalid": the site stays Chinese.
+const UNSAFE_CONTROL = { heredoc: /[\x00-\x08\x0A-\x1F\x7F]/, quoted: /[\x00-\x08\x0B-\x1F\x7F]/ };
+
 /**
  * @param {"zh"|"en"|"ja"|"ko"} locale
  * @param {import("./catalog.mjs").Catalog} catalog
@@ -29,7 +36,8 @@ export function shellEmitter(locale, catalog, { glossary = { terms: [] } } = {})
     const errors = translation
       ? validateTranslation({ source: c.key, translation, lang: locale, glossary }).errors.filter((e) => !(row.locked && e === "length-ratio"))
       : [];
-    const reason = !translation ? "missing" : errors.some((e) => e !== "glossary-term") ? "invalid" : null;
+    const unsafe = translation && UNSAFE_CONTROL[c.quote === "heredoc" ? "heredoc" : "quoted"].test(translation);
+    const reason = !translation ? "missing" : unsafe || errors.some((e) => e !== "glossary-term") ? "invalid" : null;
     if (reason) {
       tally.unrewritten[reason]++;
       return null;

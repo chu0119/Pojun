@@ -12,11 +12,12 @@
 //    file. A quoted-delimiter heredoc (body is literal text, not shell syntax) and a file-redirected heredoc are
 //    both reported line-by-line as skips instead, never scanned for units.
 //
-// Key construction scans a unit's raw text left to right for shell syntax (var expansion, one-level command
-// substitution, escapes, and — for printf — \n/\t/conversions) and turns each into a positional {i} placeholder,
-// in the exact priority order of the design doc. A unit whose key has no Han left (only ever possible when its
-// source already had none) is not a candidate — and, having no Han, is not a skip either: it is simply invisible,
-// like any other non-Chinese line. `requireHan: false` (Task 4's rebuild self-check only) turns off that gate.
+// Key construction scans a unit's raw text left to right for shell syntax (var expansion and special parameters,
+// one-level command substitution, escapes, and — for printf — \n/\t/conversions) and turns each into a positional
+// {i} placeholder, in the exact priority order of the design doc. Any `$` still left outside single quotes (a
+// parameter-expansion operator such as `${v:-x}`) makes the unit unsupported rather than a candidate. A unit whose
+// key has no Han left (only ever possible when its source already had none) is not a candidate — and, having no
+// Han, is not a skip either: it is simply invisible, like any other non-Chinese line. `requireHan: false` (Task 4's rebuild self-check only) turns off that gate.
 
 const HAN = /\p{Script=Han}/u;
 
@@ -27,9 +28,16 @@ const HAN = /\p{Script=Han}/u;
 // ---- placeholder patterns (priority order) -----------------------------------------------------
 
 const VAR_PART = /\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*/.source;
+// $0-$9 and the other special parameters, bare or braced. Same tier as VAR_PART: both are a plain reference. Only a
+// single character fits in the braces, so `${#var}` (a length operator) and `${10}` are not matched: like every other
+// parameter-expansion operator, they are left as a raw `$` and makeCandidate turns the unit into a skip.
+const SPECIAL_PART = /\$\{[0-9#@*?!$-]\}|\$[0-9#@*?!$-]/.source;
 const CMDSUB_PART = /\$\([^$`]*\)|`[^$`]*`/.source;
 const ESC_DOLLAR_PART = /\\\$/.source;
 const ESC_CHAR_PART = /\\[`"\\]/.source;
+// In an unquoted heredoc `\\` is one literal backslash (and `\"` is not an escape at all, so ESC_CHAR_PART does not
+// fit). Without this, `\\$VAR` would be read as `\` + an escaped `\$` + text, losing a live expansion.
+const ESC_BACKSLASH_PART = /\\\\/.source;
 // `%%` is matched here (ahead of the conversion alternative) only so a literal `%%` pair is always consumed as
 // one atomic unit — never leaving its second `%` free to pair with a following letter as a spurious conversion.
 // It is deliberately excluded from makeCandidate's replace callback (never pushed as a placeholder arg): per
@@ -38,9 +46,10 @@ const PRINTF_PART = /\\n|\\t|%%|%-?\d*[A-Za-z]/.source;
 
 /** @param {"double"|"single"|"heredoc"} quote @param {boolean} printfFormat */
 function buildPlaceholderRegex(quote, printfFormat) {
-  const parts = [VAR_PART, CMDSUB_PART];
+  const parts = [VAR_PART, SPECIAL_PART, CMDSUB_PART];
   if (quote === "double" || quote === "heredoc") parts.push(ESC_DOLLAR_PART);
   if (quote === "double") parts.push(ESC_CHAR_PART);
+  if (quote === "heredoc") parts.push(ESC_BACKSLASH_PART);
   if (printfFormat) parts.push(PRINTF_PART);
   return new RegExp(parts.join("|"), "g");
 }
@@ -212,6 +221,11 @@ export function collectShellFile(file, source, opts = {}) {
     const args = [];
     const re = buildPlaceholderRegex(quote, printfFormat);
     const key = rawText.replace(re, (m) => (m === "%%" ? m : `{${args.push(m) - 1}}`)).normalize("NFC");
+    // A `$` still in the key is an expansion no pattern above understood (`${v:-x}`, `${v%%p}`, `${#v}`, `$'..'`...).
+    // As key text it would reach the emitter, which escapes every `$` in a translation, so each translated copy
+    // would print it literally instead of expanding it. Skip the unit rather than parse operator syntax. Single
+    // quotes are exempt: there `$` is literal text, with no expansion to lose.
+    if (quote !== "single" && key.includes("$")) return "unsupported";
     if (!requireHan || HAN.test(key)) {
       const { line, context } = locate(start);
       candidates.push({ key, file, line, position, quote, printfFormat, start, end, args, context });

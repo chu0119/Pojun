@@ -57,9 +57,10 @@ const COMMANDS = {
     run: buildLocalesCommand,
   },
   "build-installer": {
-    usage: "build-installer --install-sh <file> --out <file> [--catalog <file>] [--glossary <file>]",
+    usage: "build-installer --install-sh <file> --out <file> [--catalog <file>] [--glossary <file>] [--require-translations]",
     required: ["install-sh", "out"],
     optional: ["catalog", "glossary"],
+    boolean: ["require-translations"],
     run: buildInstallerCommand,
   },
   "apply-patches": {
@@ -383,13 +384,15 @@ async function buildLocalesCommand(flags) {
 
 /**
  * Build the packed, language-selecting install.sh (see build-installer.mjs) and print the per-language rewrite
- * tally and the output's size. --catalog / --glossary default like build-locales.
+ * tally and the output's size. --catalog / --glossary default like build-locales. --require-translations (the
+ * release) fails, writing nothing, when en, ja or ko has no installer string translated.
  */
 async function buildInstallerCommand(flags) {
   const catalogPath = await existingFile("catalog", resolve(flags.catalog ?? DEFAULT_CATALOG));
   const glossaryPath = await existingFile("glossary", resolve(flags.glossary ?? DEFAULT_GLOSSARY));
   const out = resolve(flags.out);
-  const { tally, bytes } = await buildInstaller({ installSh: resolve(flags["install-sh"]), out, catalogPath, glossaryPath });
+  const requireTranslations = flags["require-translations"] === true;
+  const { tally, bytes } = await buildInstaller({ installSh: resolve(flags["install-sh"]), out, catalogPath, glossaryPath, requireTranslations });
   for (const [lang, t] of Object.entries(tally)) {
     const unrewritten = Object.entries(t.unrewritten)
       .map(([reason, n]) => `${reason} ${n}`)

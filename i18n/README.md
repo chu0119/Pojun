@@ -124,9 +124,11 @@ cd i18n/tools
 node src/cli.mjs build-installer --install-sh ../../install.sh --out /tmp/install.sh
 ```
 
-`--install-sh` and `--out` are required; `--catalog` and `--glossary` default as for `translate`. It prints the same per-language rewrite tally shape as `build-locales` (`rewritten`, `glossaryDeviations`, and the `unrewritten` sites by reason), then `wrote <out> (<bytes> bytes)`.
+`--install-sh` and `--out` are required; `--catalog` and `--glossary` default as for `translate`. `--require-translations` (the release workflow passes it) fails the build, writing nothing, when en, ja or ko has no installer string translated at all. It prints the same per-language rewrite tally shape as `build-locales` (`rewritten`, `glossaryDeviations`, and the `unrewritten` sites by reason), then `wrote <out> (<bytes> bytes)`.
 
 `install.sh`'s ~240 existing message lines are a one-time backlog outside the ordinary per-tag sync; seed them once, locally, following [Before you seed](#before-you-seed) (with `--install-sh ../../install.sh` added to its `collect` step), with `I18N_MAX_REQUESTS_PER_RUN` raised for that one run.
+
+**Seed the installer's translations before this feature reaches `main`.** `i18n-sync` runs every 30 minutes and collects with `--install-sh`, so its very next run would find the whole backlog untranslated and try to absorb it into its ordinary `translate` step, under the workflow's request and spend caps: partial, draft PRs, and an installer smoke-test gate that stays red (the en, ja and ko help is still the Chinese copy) until someone seeds it properly. **Never cut a release tag before the installer is seeded either.** The release's `build-installer --require-translations` refuses to build an installer with no en, ja or ko string translated, so such a release fails instead of shipping a language chooser that runs the Chinese copy for every language; that guard is the backstop, not the plan.
 
 ## Upstream references
 
