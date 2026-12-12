@@ -20,7 +20,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildInstaller, pack } from "../src/build-installer.mjs";
+import { buildInstaller, extractCopy, pack } from "../src/build-installer.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const REAL_CATALOG = fileURLToPath(new URL("../../catalog.jsonl", import.meta.url));
@@ -163,9 +163,14 @@ describe("the chooser", () => {
 
 // ---- buildInstaller: self-checks, packing, and the real tree --------------------------------------------------
 
-/** A tiny install.sh-shaped fixture: a usage() heredoc (unquoted delimiter EOF, like the real one) plus a call site. */
+/**
+ * A tiny install.sh-shaped fixture: a usage() heredoc (unquoted delimiter EOF, like the real one) plus a call
+ * site. Ends with a trailing newline, like every real file (and like install.sh itself): the packing round-trip
+ * check (build-installer.mjs's selfCheck) treats a copy's own trailing newline as implicit in its heredoc body,
+ * same as any text file's.
+ */
 function fixtureInstallSh({ usageLines = ["你好吗"] } = {}) {
-  return [
+  return `${[
     "#!/usr/bin/env bash",
     "info(){ printf '%s\\n' \"$*\"; }",
     "usage(){",
@@ -175,7 +180,7 @@ function fixtureInstallSh({ usageLines = ["你好吗"] } = {}) {
     "}",
     'info "测试测试测试测试测试"',
     "usage",
-  ].join("\n");
+  ].join("\n")}\n`;
 }
 
 async function writeCatalog(path, rows) {
@@ -189,6 +194,27 @@ describe("buildInstaller", () => {
     dir = await mkdtemp(join(tmpdir(), "pojun-build-installer-"));
   });
   test.after(() => rm(dir, { recursive: true, force: true }));
+
+  // ---- packing fidelity (pack()/extractCopy(), the mechanism selfCheck's round-trip check also uses) -----------
+
+  test("pack()+extractCopy() round-trips a copy's own trailing newline exactly, not with an extra blank line", async () => {
+    // Every real copy (install.sh included) ends with "\n". The heredoc already terminates its last body line
+    // with one; keeping the text's own trailing "\n" too would double it to "a\nb\n\n" on extraction.
+    const copies = { zh: "a\nb\n", en: "a\nb\n", ja: "a\nb\n", ko: "a\nb\n" };
+    const packed = pack(copies);
+    assert.equal(await extractCopy(packed, "zh"), "a\nb\n");
+  });
+
+  test("the packing round-trip comparison (same mechanism selfCheck uses) catches a packing-fidelity bug", async () => {
+    // Simulate a hypothetical future pack() regression by corrupting the already-packed text directly (never the
+    // shipped pack()/selfCheck code): one byte inside the zh heredoc body, delimiter and every other copy intact.
+    // This proves the round-trip comparison (extracted !== original) actually fires on real corruption.
+    const copies = { zh: "a\nb\n", en: "a\nb\n", ja: "a\nb\n", ko: "a\nb\n" };
+    const packed = pack(copies);
+    const corrupted = packed.replace("cat <<'POJUN_I18N_ZH'\na\nb\n", "cat <<'POJUN_I18N_ZH'\na\nX\n");
+    assert.notEqual(corrupted, packed, "the corruption must actually change the packed text");
+    assert.notEqual(await extractCopy(corrupted, "zh"), copies.zh);
+  });
 
   test("a catalog with an unescaped-looking but validator-accepted translation still produces a copy that passes bash -n", async () => {
     const installSh = join(dir, "escaping-install.sh");

@@ -28,14 +28,17 @@ const DELIMITERS = { zh: "POJUN_I18N_ZH", en: "POJUN_I18N_EN", ja: "POJUN_I18N_J
 
 const execFileP = promisify(execFile);
 
+// The packed file's last line (see pack): nothing above it may run on its own when sourced.
+const INVOCATION = 'pojun_i18n_main "$@"';
+
 /**
- * Build the packed installer: read `installSh`, build a zh (verbatim) and a rewritten en/ja/ko copy of it, self-check
- * all four (bash -n, a structural re-extraction comparison, and zh byte-equality), then pack them behind the chooser
- * and write the result to `out`.
+ * Build the packed installer: read `installSh`, build a zh (verbatim) and a rewritten en/ja/ko copy of it, pack
+ * them behind the chooser, self-check all four (bash -n, a structural re-extraction comparison, and a round-trip
+ * through the actual packed bytes), then write the result to `out`.
  * @param {{installSh: string, out: string, catalogPath: string, glossaryPath?: string}} a
  * @returns {Promise<{tally: Record<"en"|"ja"|"ko", import("./emit.mjs").Tally>, bytes: number}>}
- * @throws {Error} on a self-check violation (bash -n, re-extraction mismatch, or zh divergence) or a delimiter
- *   collision; nothing is written to `out` in that case
+ * @throws {Error} on a delimiter collision (from pack) or a self-check violation (bash -n, re-extraction
+ *   mismatch, or a packing round-trip mismatch); nothing is written to `out` in that case
  */
 export async function buildInstaller({ installSh, out, catalogPath, glossaryPath }) {
   const source = await readFile(installSh, "utf8");
@@ -53,9 +56,9 @@ export async function buildInstaller({ installSh, out, catalogPath, glossaryPath
     tally[locale] = emit.tally;
   }
 
-  await selfCheck(source, copies);
+  const packed = pack(copies); // throws on a delimiter collision, before any self-check runs
+  await selfCheck(source, copies, packed);
 
-  const packed = pack(copies);
   await mkdir(dirname(out), { recursive: true });
   await writeFile(out, packed);
   return { tally, bytes: Buffer.byteLength(packed, "utf8") };
@@ -63,7 +66,7 @@ export async function buildInstaller({ installSh, out, catalogPath, glossaryPath
 
 /**
  * Three checks, each throwing (failing the whole build) on violation:
- *  - `bash -n` on each of the four copies.
+ *  - `bash -n` on each of the four pre-pack copies.
  *  - Re-running collectShellFile with requireHan:false on each non-zh copy finds the same number of candidates, in
  *    the same order, at the same position/quote/printfFormat as the same requireHan:false pass on the original
  *    source (only key/args may legitimately differ: a genuinely translated unit has no Han left for the default
@@ -71,11 +74,17 @@ export async function buildInstaller({ installSh, out, catalogPath, glossaryPath
  *    that is invisible under the default gate, such as a printf format string with no Chinese in it, would appear
  *    only on the rebuilt side and look like a spurious extra candidate). A mismatch means an escaping mistake
  *    shifted or merged spans.
- *  - The zh copy equals `source` byte-for-byte (zh never goes through rewriteFile; this is a defensive pin).
+ *  - Round-tripping `packed` recovers each of the four copies byte-for-byte: `packed` is sourced (its invocation
+ *    line stripped first, so `pojun_i18n_main` itself never runs — only the chooser's function definitions and the
+ *    four pojun_i18n_copy_<locale> functions are loaded), each copy function is then called on its own and its
+ *    stdout compared against the pre-pack copy. This is the only check that exercises the actual packed bytes
+ *    (heredoc quoting, the delimiter, the trailing-newline handling in `pack`) rather than the pre-pack strings;
+ *    the other two checks above never look at `packed` at all.
  * @param {string} source
  * @param {Record<Locale, string>} copies
+ * @param {string} packed
  */
-async function selfCheck(source, copies) {
+async function selfCheck(source, copies, packed) {
   const dir = await mkdtemp(join(tmpdir(), "pojun-installer-check-"));
   try {
     for (const locale of LOCALES) {
@@ -87,41 +96,79 @@ async function selfCheck(source, copies) {
         throw new Error(`built ${locale} copy fails "bash -n": ${err.stderr?.trim() || err.message}`);
       }
     }
+
+    const baseline = collectShellFile(FILE, source, { requireHan: false }).candidates;
+    for (const locale of ["en", "ja", "ko"]) {
+      const rebuilt = collectShellFile(FILE, copies[locale], { requireHan: false }).candidates;
+      if (rebuilt.length !== baseline.length) {
+        throw new Error(
+          `built ${locale} copy: re-extraction found ${rebuilt.length} candidate(s), expected ${baseline.length} ` +
+            `(an escaping mistake likely shifted or merged spans)`,
+        );
+      }
+      for (let i = 0; i < baseline.length; i++) {
+        const a = baseline[i];
+        const b = rebuilt[i];
+        if (a.position !== b.position || a.quote !== b.quote || a.printfFormat !== b.printfFormat) {
+          throw new Error(
+            `built ${locale} copy: candidate ${i} (${a.file}:${a.line} in install.sh) does not match after rebuild ` +
+              `(position/quote/printfFormat changed: an escaping mistake likely shifted or merged spans)`,
+          );
+        }
+      }
+    }
+
+    for (const locale of LOCALES) {
+      const extracted = await extractCopy(packed, locale);
+      if (extracted !== copies[locale]) {
+        throw new Error(`built ${locale} copy does not round-trip through packing byte-for-byte (packing introduced a discrepancy)`);
+      }
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
 
-  if (copies.zh !== source) throw new Error("built zh copy differs from install.sh byte-for-byte: zh must never be rewritten");
+/**
+ * Extract one locale's copy back out of `packed` (its stdout verbatim), by sourcing it with its invocation line
+ * (INVOCATION) stripped first — so `pojun_i18n_main` itself never runs (no tty prompt, no mktemp, no exec) — and
+ * then calling `pojun_i18n_copy_<locale>` directly. Exported alongside `pack` so a test can assert the round trip
+ * against `pack`'s actual output directly, the same mechanism selfCheck uses.
+ * @param {string} packed
+ * @param {Locale} locale
+ * @returns {Promise<string>}
+ * @throws {Error} if `packed` does not end with the expected invocation line
+ */
+export async function extractCopy(packed, locale) {
+  const suffix = `\n${INVOCATION}\n`;
+  if (!packed.endsWith(suffix)) throw new Error("packed installer does not end with the expected invocation line");
+  const noInvocation = packed.slice(0, -suffix.length);
 
-  const baseline = collectShellFile(FILE, source, { requireHan: false }).candidates;
-  for (const locale of ["en", "ja", "ko"]) {
-    const rebuilt = collectShellFile(FILE, copies[locale], { requireHan: false }).candidates;
-    if (rebuilt.length !== baseline.length) {
-      throw new Error(
-        `built ${locale} copy: re-extraction found ${rebuilt.length} candidate(s), expected ${baseline.length} ` +
-          `(an escaping mistake likely shifted or merged spans)`,
-      );
-    }
-    for (let i = 0; i < baseline.length; i++) {
-      const a = baseline[i];
-      const b = rebuilt[i];
-      if (a.position !== b.position || a.quote !== b.quote || a.printfFormat !== b.printfFormat) {
-        throw new Error(
-          `built ${locale} copy: candidate ${i} (${a.file}:${a.line} in install.sh) does not match after rebuild ` +
-            `(position/quote/printfFormat changed: an escaping mistake likely shifted or merged spans)`,
-        );
-      }
-    }
+  const dir = await mkdtemp(join(tmpdir(), "pojun-installer-extract-"));
+  try {
+    const file = join(dir, "no-invocation.sh");
+    await writeFile(file, noInvocation);
+    const { stdout } = await execFileP("bash", ["-c", `. "$1" && pojun_i18n_copy_${locale}`, "bash", file], {
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return stdout;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 }
 
 /**
  * Pack the chooser and the four copies into one file: the chooser source, then one `pojun_i18n_copy_<locale>() {
  * cat <<'DELIM' ... DELIM }` function per language (fixed delimiters, so the same input always builds
- * byte-identical output), then the single invocation line, which must be last so nothing runs before every copy
- * function is defined. A function body, not a `$(cat <<'DELIM' ...)` command-substitution assignment (see
- * chooser.mjs): bash 3.2's `$(...)` scanner misparses a bare case-pattern `)` even inside a quoted heredoc once
- * that heredoc sits inside a command substitution, and install.sh is full of `case` statements.
+ * byte-identical output), then the single invocation line (INVOCATION), which must be last so nothing runs before
+ * every copy function is defined. A function body, not a `$(cat <<'DELIM' ...)` command-substitution assignment
+ * (see chooser.mjs): bash 3.2's `$(...)` scanner misparses a bare case-pattern `)` even inside a quoted heredoc
+ * once that heredoc sits inside a command substitution, and install.sh is full of `case` statements.
+ *
+ * A text's own trailing `\n`, if any, is stripped before it is interpolated: the heredoc already terminates its
+ * last body line with a newline (every heredoc body line ends in one, including the one right before the closing
+ * delimiter), so keeping the text's own trailing `\n` as well would round-trip as one extra blank line for any
+ * text that already ends in `\n` — which install.sh (and so every one of the four real copies) always does.
  * @param {Record<Locale, string>} copies
  * @returns {string}
  * @throws {Error} if a copy contains a line equal to its own delimiter
@@ -134,8 +181,9 @@ export function pack(copies) {
     if (text.split("\n").includes(delimiter)) {
       throw new Error(`cannot pack the ${locale} copy: it has a line equal to its own heredoc delimiter (${delimiter})`);
     }
-    parts.push(`pojun_i18n_copy_${locale}() {\ncat <<'${delimiter}'\n${text}\n${delimiter}\n}`);
+    const body = text.endsWith("\n") ? text.slice(0, -1) : text;
+    parts.push(`pojun_i18n_copy_${locale}() {\ncat <<'${delimiter}'\n${body}\n${delimiter}\n}`);
   }
-  parts.push('pojun_i18n_main "$@"');
+  parts.push(INVOCATION);
   return `${parts.join("\n")}\n`;
 }
