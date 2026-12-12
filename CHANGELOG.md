@@ -3,6 +3,38 @@
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
 ## [Unreleased]
+## [0.4.135] - 2026-12-13
+
+### 安全：管理面加固（issue #34，内部版下放）
+
+四项彼此独立、默认全部关闭；不配置时行为与 v0.4.134 完全一致。入口在「系统 → 设置」。
+
+- **Host 白名单**：精确域名、`*.example.com`、IP 与 CIDR；保存前校验当前 Host
+  防自锁（可显式确认排除）；仅当来源为回环（同机反代）时采信 `X-Forwarded-Host`
+  （取最后一个非空值），远程直连来源伪造 XFH 无效；拒绝时不回显 Host。
+  安装器/健康检查依赖的根 `GET /api/health` 仅对回环来源保留豁免。
+- **路径前缀**：构建期 basePath 哨兵（`/__PJ_BASE__`）+ Go 服务期文本资源替换 +
+  前端 `withBase()`。前缀外一律 404，精确前缀 301 补斜杠，`Location` 自动补前缀，
+  SSE/长连接透传；关闭前缀时哨兵替换为空串。根 `/api/health` 仍可由回环来源探测。
+  CI 增加源码与产物两道 base-path 门禁（scripts/check-admin-base-path.sh）。
+- **TOTP 第二因子**：密码通过后先发 5 分钟不透明挑战票据，再验 6 位码或一次性
+  恢复码才签发 JWT；±1 时间窗、`last_used_step` 防重放、10 枚恢复码、5 次失败
+  作废挑战；启用/重绑/关闭/重生成恢复码均要求当前密码 + 当前因子，并轮换 JWT key。
+  状态在 `<data>/mfa/totp.json`（建议 0700/0600，启动时权限过宽告警），损坏时
+  fail-closed；工作区文件管理器禁止读/写/下载/删除/上传覆盖 MFA 状态，
+  诊断包与设置回显不含种子/恢复码。
+- **监听地址与 TLS 解耦**：off 模式可改地址、保存前试绑、`reset_https_addr`
+  真实删除回退到 `-addr`。
+- **工作区密钥面**：`config.json`/`initial-admin-password.txt`/`gh.env` 按
+  密钥文件处理（读/写/下载/列表/删除/上传全拦）。
+- **破窗**：`pojun-maint reset-admin-mfa`（删 TOTP + 轮换 jwt.key）、
+  `reset-admin-password --clear-mfa`、`reset-password.sh --clear-totp`。
+
+移植自内部版 v0.12.41（PR #37）。公开版适配：无 trusted_proxies 设置表，
+XFH 信任口径为「仅回环来源」；无 HttpOnly Cookie 认证体系，登录 token 仍走
+JSON body，MFA 挑战经 `pojun_mfa` Cookie 绑定 IP/UA；webui 前缀替换挂接在
+公开版 webuiHandler（文档与资产两条服务路径）。
+
 
 ## [0.4.134] - 2026-12-13
 

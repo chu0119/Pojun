@@ -211,6 +211,13 @@ export function TLSCard() {
       await load(true);
     });
 
+  const resetAddr = () =>
+    run("reset-addr", async () => {
+      const r = await api.saveTLSSettings({ mode, reset_https_addr: true });
+      toast.success(r.needs_restart ? "已清空保存的监听地址，重启后回到 -addr" : "已清空保存的监听地址");
+      await load(true);
+    });
+
   const regenerate = () =>
     run("self", async () => {
       const r = await api.tlsSelfSigned(splitList(sansText));
@@ -474,22 +481,35 @@ export function TLSCard() {
                 </Select>
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="tls-addr">HTTPS 监听地址</Label>
-                <Input
-                  id="tls-addr"
-                  value={addr}
-                  onChange={(e) => {
-                    setAddr(e.target.value);
-                    setAddrTouched(true);
-                  }}
-                  placeholder=":8787"
-                  disabled={busy !== null || st.acme.running || mode === "off"}
-                />
+                <Label htmlFor="tls-addr">监听地址（HTTP/HTTPS 共用）</Label>
+                <div className="flex gap-2">
+                  <Input
+                    id="tls-addr"
+                    value={addr}
+                    onChange={(e) => {
+                      setAddr(e.target.value);
+                      setAddrTouched(true);
+                    }}
+                    placeholder=":8787"
+                    disabled={busy !== null || st.acme.running}
+                  />
+                  {mode === "off" && info?.addr_saved ? (
+                    <Button type="button" variant="outline" onClick={resetAddr} disabled={busy !== null || st.acme.running}>
+                      {busy === "reset-addr" ? <Loader2Icon className="mr-1 size-4 animate-spin" /> : null}
+                      恢复默认
+                    </Button>
+                  ) : null}
+                </div>
                 <p className="text-xs text-muted-foreground">
-                  {mode === "off"
-                    ? "关闭 HTTPS 时沿用启动参数 -addr 的端口。"
-                    : "端口改完需重启服务；保存后优先于启动参数 -addr。"}
+                  {mode === "off" && info?.addr_saved === false
+                    ? "当前使用启动参数 -addr（未保存监听地址）。"
+                    : "留空沿用启动参数 -addr（默认 :8787）；改完需重启服务。"}
                 </p>
+                {info?.containerized ? (
+                  <p className="text-xs text-amber-600 dark:text-amber-400">
+                    容器部署：修改监听端口后需同步 compose 的 ports 映射，否则宿主机无法访问。
+                  </p>
+                ) : null}
               </div>
             </div>
 

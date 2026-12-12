@@ -5,6 +5,7 @@
 
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
+import { withBase } from "@/lib/base-path";
 import type {
   ActiveFindingRetest,
   RetestCandidate,
@@ -163,6 +164,8 @@ import type {
   PayloadTemplate,
   HostFixState,
   UpdateCheck,
+  AdminHardening,
+  MFAStatus,
   UpdateProxyTestResult,
   TLSACMEConfig,
   TLSCertInfo,
@@ -189,7 +192,7 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     return mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
   }
   const token = getToken();
-  const r = await fetch(`/api${path}`, {
+  const r = await fetch(withBase(`/api${path}`), {
     ...init,
     headers: {
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
@@ -201,7 +204,7 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     if (typeof window !== "undefined") {
       localStorage.removeItem("pojun_token");
       document.cookie = "pojun_token=; path=/; max-age=0";
-      window.location.href = "/login";
+      window.location.href = withBase("/login");
     }
     throw new Error("未授权");
   }
@@ -276,7 +279,9 @@ export function sseUrl(path: string): string {
       : "");
   const token = getToken();
   const sep = path.includes("?") ? "&" : "?";
-  return token ? `${base}${path}${sep}token=${encodeURIComponent(token)}` : `${base}${path}`;
+  // 路径前缀（issue #34）：SSE 路径同样要落在前缀内。
+  const target = withBase(path);
+  return token ? `${base}${target}${sep}token=${encodeURIComponent(token)}` : `${base}${target}`;
 }
 
 const get = <T>(p: string) => http<T>(p);
@@ -341,13 +346,22 @@ export const api = {
 
   // ---- auth ----
   authStatus: () => get<{ initialized: boolean }>("/auth/status"),
-  login: (username: string, password: string) => post<{ token: string }>("/auth/login", { username, password }),
+  login: (username: string, password: string) =>
+    post<
+      { token?: string; mfa_required?: boolean; methods?: string[]; expires_in?: number; must_change_password?: boolean }
+    >("/auth/login", { username, password }),
+  // 登录第二阶段（TOTP）：凭挑战 Cookie + 验证码/恢复码换正式 JWT。
+  mfaVerify: (payload: { code?: string; recovery_code?: string }) =>
+    post<{ token: string; must_change_password?: boolean }>(
+      "/auth/mfa/verify",
+      payload,
+    ),
   // 首次初始化需携带服务端 data/setup-token 的内容（审计 B2：防公网抢占初始化）。
   initPassword: async (password: string, setupToken?: string) => {
     const headers: Record<string, string> = {};
     if (setupToken) headers["X-Setup-Token"] = setupToken;
     const token = getToken();
-    const r = await fetch("/api/auth/init", {
+    const r = await fetch(withBase("/api/auth/init"), {
       method: "POST",
       headers: { "Content-Type": "application/json", ...headers },
       body: JSON.stringify({ password }),
@@ -661,7 +675,7 @@ export const api = {
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
     const token = getToken();
-    const r = await fetch(`/api/workspace/upload?path=${encodeURIComponent(dir)}`, {
+    const r = await fetch(withBase(`/api/workspace/upload?path=${encodeURIComponent(dir)}`), {
       method: "POST",
       headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: fd,
@@ -675,7 +689,7 @@ export const api = {
       blob = new Blob([`（demo）${path} 的下载内容示例。`], { type: "text/plain" });
     } else {
       const token = getToken();
-      const r = await fetch(`/api/workspace/download?path=${encodeURIComponent(path)}`, {
+      const r = await fetch(withBase(`/api/workspace/download?path=${encodeURIComponent(path)}`), {
         headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       });
       if (!r.ok) throw new Error(`下载失败: ${r.status}`);
@@ -793,7 +807,7 @@ export const api = {
       for (const [k, v] of findingFilterParams(opts.filters)) p.set(k, v);
     }
     const token = getToken();
-    const r = await fetch(`/api/exploration/findings/export?${p.toString()}`, {
+    const r = await fetch(withBase(`/api/exploration/findings/export?${p.toString()}`), {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!r.ok) throw new Error(`export: ${r.status}`);
@@ -871,7 +885,9 @@ export const api = {
   ) => {
     const token = getToken();
     const response = await fetch(
-      `/api/exploration/findings/${id}/traffic/${bindingId}/body?side=${side}&download=1${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
+      withBase(
+        `/api/exploration/findings/${id}/traffic/${bindingId}/body?side=${side}&download=1${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
+      ),
       { headers: token ? { Authorization: `Bearer ${token}` } : {} },
     );
     if (!response.ok) {
@@ -946,8 +962,8 @@ export const api = {
   // 任务证据附件：列表 / 下载地址（图片直链同源带 cookie，可直接当 img src）。
   taskArtifacts: (taskId: string) =>
     get<{ artifacts: TaskArtifact[] }>(`/tasks/${taskId}/artifacts`).then((r) => arr(r.artifacts)),
-  artifactUrl: (taskId: string, artifactId: number) => `/api/tasks/${taskId}/artifacts/${artifactId}`,
-  artifactsExportUrl: (taskId: string) => `/api/tasks/${taskId}/artifacts/export`,
+  artifactUrl: (taskId: string, artifactId: number) => withBase(`/api/tasks/${taskId}/artifacts/${artifactId}`),
+  artifactsExportUrl: (taskId: string) => withBase(`/api/tasks/${taskId}/artifacts/export`),
   scanTaskArtifacts: (taskId: string) =>
     post<{ added: number; skipped: number; truncated: number }>(`/tasks/${taskId}/artifacts/scan`, {}),
   // 修改附件归属（v0.4.20）：finding_id=0 表示任务级。
@@ -967,7 +983,7 @@ export const api = {
   artifactDataPreview: (taskId: string, artifactId: number) =>
     get<DataPreviewPayload>(`/tasks/${encodeURIComponent(taskId)}/artifacts/${artifactId}/data-preview`),
   artifactPreviewUrl: (taskId: string, artifactId: number, page: number) =>
-    `/api/tasks/${taskId}/artifacts/${artifactId}/preview/${page}`,
+    withBase(`/api/tasks/${taskId}/artifacts/${artifactId}/preview/${page}`),
   regenerateArtifactPreview: (taskId: string, artifactId: number) =>
     post<{ state: string }>(`/tasks/${taskId}/artifacts/${artifactId}/preview`, {}),
   tokenDaily: (days = 30) => get<DailyTokenBucket[]>(`/tokens/daily?days=${days}`).then(arr),
@@ -1114,8 +1130,31 @@ export const api = {
 
   // ---- 内置 HTTPS 与证书管理 ----
   tlsStatus: () => get<TLSStatusResp>(`/tls/status`),
-  saveTLSSettings: (patch: Partial<TLSSettings>) =>
+  saveTLSSettings: (patch: Partial<TLSSettings> & { reset_https_addr?: boolean }) =>
     put<{ ok: boolean; needs_restart: boolean; settings: TLSSettings }>(`/tls/settings`, patch),
+  // ---- 管理面加固（issue #34）----
+  adminHardening: () => get<AdminHardening>(`/admin/hardening`),
+  mfaStatus: () => get<MFAStatus>(`/mfa/status`),
+  mfaSetup: (payload: { current_password: string; code?: string; recovery_code?: string }) =>
+    post<{ secret: string; otpauth_uri: string; qr_png_data_url: string }>(`/mfa/setup`, payload),
+  mfaEnable: (payload: { current_password: string; code: string }) =>
+    post<{ ok: boolean; recovery_codes: string[]; token: string }>(`/mfa/enable`, payload),
+  mfaDisable: (payload: { current_password: string; code?: string; recovery_code?: string }) =>
+    post<{ ok: boolean; token: string }>(`/mfa/disable`, payload),
+  mfaRegenerateRecovery: (payload: { current_password: string; code?: string; recovery_code?: string }) =>
+    post<{ ok: boolean; recovery_codes: string[] }>(`/mfa/recovery-codes/regenerate`, payload),
+  saveAdminHardening: (patch: {
+    current_password: string;
+    path_prefix_enabled?: boolean;
+    path_prefix?: string;
+    host_allow_enabled?: boolean;
+    host_allowlist?: string;
+    confirm_exclude_current?: boolean;
+  }) =>
+    put<{ ok: boolean; settings: AdminHardening; current_host?: string; needs_restart: boolean }>(
+      `/admin/hardening`,
+      patch,
+    ),
   tlsImport: (certPEM: string, keyPEM: string) =>
     post<{ ok: boolean; cert: TLSCertInfo; needs_restart: boolean }>(`/tls/import`, {
       cert_pem: certPEM,
@@ -1128,7 +1167,7 @@ export const api = {
   tlsRestart: () => post<{ ok: boolean; restarting: boolean }>(`/tls/restart`, {}),
   downloadTLSCA: async () => {
     const token = getToken();
-    const r = await fetch(`/api/tls/ca.pem`, {
+    const r = await fetch(withBase(`/api/tls/ca.pem`), {
       headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     });
     if (!r.ok) throw new Error(`下载 CA 失败: ${r.status}`);
@@ -1276,7 +1315,7 @@ export const api = {
     } else {
       const token = getToken();
       const qs = opts?.detail ? "?detail=1" : "";
-      const r = await fetch(`/api/diagnostics/export${qs}`, {
+      const r = await fetch(withBase(`/api/diagnostics/export${qs}`), {
         headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       });
       if (!r.ok) throw new Error(`诊断包导出失败: ${r.status}`);
@@ -1360,7 +1399,7 @@ export const api = {
   report: async (task?: string) => {
     if (MOCK) return mockReport(task);
     const token = getToken();
-    const r = await fetch(`/api/report${tq(task)}`, {
+    const r = await fetch(withBase(`/api/report${tq(task)}`), {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!r.ok) throw new Error(`report: ${r.status}`);
@@ -1369,7 +1408,7 @@ export const api = {
   // 任务总报告 Word 导出(浏览器侧触发下载;需带 JWT)
   downloadTaskDocx: async (task: string) => {
     const token = getToken();
-    const r = await fetch(`/api/report/export${tq(task)}`, {
+    const r = await fetch(withBase(`/api/report/export${tq(task)}`), {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!r.ok) throw new Error(`docx: ${r.status}`);
@@ -1379,7 +1418,7 @@ export const api = {
   // 单漏洞 Word 导出
   downloadFindingDocx: async (id: number | string) => {
     const token = getToken();
-    const r = await fetch(`/api/findings/${id}/export`, {
+    const r = await fetch(withBase(`/api/findings/${id}/export`), {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!r.ok) throw new Error(`docx: ${r.status}`);
@@ -1408,7 +1447,7 @@ export const api = {
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
     const token = getToken();
-    const r = await fetch(`/api/chat/upload?scope=${scope}&id=${encodeURIComponent(id)}`, {
+    const r = await fetch(withBase(`/api/chat/upload?scope=${scope}&id=${encodeURIComponent(id)}`), {
       method: "POST",
       headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: fd,
@@ -1793,7 +1832,7 @@ export const api = {
     const fd = new FormData();
     fd.append("file", file);
     const token = getToken();
-    const r = await fetch(`/api/skills/upload${overwrite ? "?overwrite=true" : ""}`, {
+    const r = await fetch(withBase(`/api/skills/upload${overwrite ? "?overwrite=true" : ""}`), {
       method: "POST",
       body: fd,
       headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -1882,7 +1921,7 @@ export const api = {
   interceptGetToolConfig: async (): Promise<{ enabled_tools: string[] }> => {
     if (MOCK) return { enabled_tools: ["bash"] };
     const token = getToken();
-    const r = await fetch("/api/intercept/tool-config", {
+    const r = await fetch(withBase("/api/intercept/tool-config"), {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!r.ok) throw new Error(await r.text());
@@ -1891,7 +1930,7 @@ export const api = {
   interceptSetToolConfig: async (enabledTools: string[]): Promise<void> => {
     if (MOCK) return;
     const token = getToken();
-    const r = await fetch("/api/intercept/tool-config", {
+    const r = await fetch(withBase("/api/intercept/tool-config"), {
       method: "PUT",
       headers: {
         "Content-Type": "application/json",

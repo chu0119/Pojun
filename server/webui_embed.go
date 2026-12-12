@@ -31,7 +31,9 @@ func (s *Server) webuiHandler() http.Handler {
 		if err != nil {
 			panic(err)
 		}
-		webuiHandlerCached = newWebuiHandler(root)
+		h := newWebuiHandler(root)
+		h.prefixFn = func() string { return s.webuiPrefixFor() }
+		webuiHandlerCached = h
 	})
 	return webuiHandlerCached
 }

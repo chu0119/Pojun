@@ -5,6 +5,7 @@ import * as React from "react";
 import { RefreshCwIcon } from "lucide-react";
 
 import { BUILD_POLL_INTERVAL_MS, normalizeBuildId, readEmbeddedBuildId, shouldAutoReload } from "@/lib/build-policy";
+import { withBase } from "@/lib/base-path";
 import { isAppDirty } from "@/lib/dirty-state";
 import { reloadNow, reloadOnce } from "@/lib/reload-guard";
 
@@ -31,7 +32,7 @@ export function BuildGuard() {
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
     inFlightRef.current = true;
     try {
-      const res = await fetch("/_pojun_build.txt", { cache: "no-store" });
+      const res = await fetch(withBase("/_pojun_build.txt"), { cache: "no-store" });
       if (!res.ok) return;
       const theirs = normalizeBuildId(await res.text());
       if (!theirs || theirs === mine) {

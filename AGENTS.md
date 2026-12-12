@@ -39,7 +39,8 @@ POJUN_SKIP_FRONTEND=1 POJUN_SKIP_NPM_CI=1 POJUN_COMPRESS=0 POJUN_PACKAGE=0 \
   `TestChatMentionWorkerReceivesServerDetails`、`TestNotifyDigestSegmentsAndDefersRemainder`（共享库脏数据）、
   `TestChatUnavailableReasonDistinguishesStates`（Windows TempDir 清理竞态）、
   `TestFindingTrafficAPIAndExport`、`TestFindingTrafficArchiveV3RoundTripAndRetry`、
-  `TestTrafficRetentionStatusEndpoint`（Windows 下 traffic 索引句柄未释放，TempDir 清理 unlinkat 报 directory is not empty）。
+  `TestTrafficRetentionStatusEndpoint`、`TestRecoverTaskFileStagingRestoresOrFinishes`
+  （Windows 下 traffic 索引/transcripts 句柄未释放，TempDir 清理 unlinkat 报 directory is not empty）。
 - **判定法**：`go test ./server/ -run <name> -count=1` 单跑，过 = 环境问题。
 - **Windows 特有**：`evidence` 目录 fsync 已做 GOOS 分支；不要引入依赖目录 fsync 的新代码。
 
@@ -86,6 +87,14 @@ POJUN_SKIP_FRONTEND=1 POJUN_SKIP_NPM_CI=1 POJUN_COMPRESS=0 POJUN_PACKAGE=0 \
     `CandidatesInApprovedScope`/锚点过滤保持兼容放行（`hasScope=false`）。
   - IP 出口 P0：代理池「已配置但全部熔断」必须失败关闭（traffic 上游回调与
     `Manager.ProxyAddr` 两处都要）；启动时不再自动接管本机 Clash 端口。
+  - 管理面加固 #34（v0.4.135）：四个设置键 `admin.path_prefix_enabled/path_prefix/`
+    `admin.host_allow_enabled/host_allowlist` 刻意不进 settingsPayload（诊断包不带
+    Host 拓扑）；adminGuard 在 securityHeaders 外壳层，全关时逐字段透传；路径前缀
+    哨兵 `__PJ_BASE__` 三处常量（next.config.mjs/base-path.ts/admin_prefix.go）必须
+    一致，CI 两道门禁 + 前端根绝对 URL 必须过 `withBase()`/`sseUrl()`（例外行要
+    `base-path-allow` 注释）；TOTP 状态 `data/mfa` 在 workspaceProtectedDirs 且
+    wsSecret 全 handler 拦截；改这层保留 admin_guard_host/prefix、mfa_api、totp、
+    prefix_transform、listen_addr、workspace_protected、webui_embed 测试。
   - 守门测试：`db/task_scope_s0_test.go`、`db/task_scope_s1_test.go`、
     `db/company_scope_state_test.go`、`db/task_asset_quarantine_test.go`、
     `db/scope_violations_test.go`、`agent/scope_s0_test.go`、`agent/scope_s1b_test.go`、

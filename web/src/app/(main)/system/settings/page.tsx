@@ -14,10 +14,14 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
+import { withBase } from "@/lib/base-path";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
 import type { Settings } from "@/lib/types";
 
-import { UpdateCard } from "./_components/update-card";
+
+import { HostAllowlistCard } from "./_components/host-allowlist-card";
+import { MFACard } from "./_components/mfa-card";
+import { PathPrefixCard } from "./_components/path-prefix-card";import { UpdateCard } from "./_components/update-card";
 import { TLSCard } from "./_components/tls-card";
 import { PeakValleyCard } from "./_components/peak-valley-card";
 import { ResourceCard } from "./_components/resource-card";
@@ -571,7 +575,17 @@ export default function SystemSettingsPage() {
         <div className="order-2 lg:col-span-2 [&_[data-slot=card]]:h-full">
           <UpdateCard />
         </div>
-        <div className="order-12 text-xs font-semibold uppercase tracking-wider text-muted-foreground lg:col-span-2">网络与流量</div>
+        <div className="order-12 text-xs font-semibold uppercase tracking-wider text-muted-foreground lg:col-span-2">安全与管理</div>
+        <div className="order-13 lg:col-span-2 [&_[data-slot=card]]:h-full">
+          <MFACard />
+        </div>
+        <div className="order-14 lg:col-span-2 [&_[data-slot=card]]:h-full">
+          <HostAllowlistCard />
+        </div>
+        <div className="order-15 lg:col-span-2 [&_[data-slot=card]]:h-full">
+          <PathPrefixCard />
+        </div>
+        <div className="order-22 text-xs font-semibold uppercase tracking-wider text-muted-foreground lg:col-span-2">网络与流量</div>
         <div className="order-20 text-xs font-semibold uppercase tracking-wider text-muted-foreground lg:col-span-2">执行与并发</div>
         <div className="order-21 lg:col-span-1 [&_[data-slot=card]]:h-full">
           <PeakValleyCard />

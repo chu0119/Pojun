@@ -255,9 +255,8 @@ func (s *Server) TLSEffectiveAddr(fallback string) string {
 		return fallback
 	}
 	set := s.tlsMgr.Settings()
-	if set.Mode == tlsmgr.ModeOff {
-		return fallback
-	}
+	// 监听地址与 TLS 模式无关：关闭 HTTPS 时也应使用设置页保存的地址/端口。
+	// 未保存过地址时仍回退 -addr（安装器/systemd 的默认契约）。
 	if !s.tlsAddrSaved.Load() || strings.TrimSpace(set.HTTPSAddr) == "" {
 		return fallback
 	}
@@ -279,16 +278,23 @@ func (s *Server) tlsStatus(w http.ResponseWriter, r *http.Request) {
 		// 保存的 tls_https_addr 不同；状态页必须显示真实监听。
 		listenAddr = activeAddr
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":      st,
-		"settings":    set,
-		"active":      active,
-		"active_addr": activeAddr,
-		"addr_saved":  addrSaved,
-		"listen_addr": listenAddr,
-		"urls":        tlsURLsWithScheme(listenAddr, schemeForTLS(set.Mode, active)),
-		"firewall":    s.firewallStatus(r.Context()),
+	writeJSON(w, 200, map[string]any{
+		"status":        st,
+		"settings":      set,
+		"active":        active,
+		"active_addr":   activeAddr,
+		"addr_saved":    addrSaved,
+		"listen_addr":   listenAddr,
+		"urls":          tlsURLsWithScheme(listenAddr, schemeForTLS(set.Mode, active)),
+		"firewall":      s.firewallStatus(r.Context()),
+		"containerized": isContainerized(),
 	})
+}
+
+// isContainerized 供设置页提示“容器内改端口需同步 compose ports”。
+func isContainerized() bool {
+	_, err := os.Stat("/.dockerenv")
+	return err == nil
 }
 
 func (s *Server) tlsSaveSettings(w http.ResponseWriter, r *http.Request) {
@@ -297,18 +303,32 @@ func (s *Server) tlsSaveSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "证书管理器未初始化")
 		return
 	}
-	var in tlsmgr.Settings
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+	var body struct {
+		tlsmgr.Settings
+		// ResetHTTPSAddr 清空设置表里保存的监听地址，回到启动参数 -addr。
+		// 空地址不能走“写入空串”的路径：ApplySettings 会把空地址归一成
+		// :8787，那样并没有真正回退。
+		ResetHTTPSAddr bool `json:"reset_https_addr"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON")
 		return
 	}
+	in := body.Settings
 	prev := s.tlsMgr.Settings()
+	resetAddr := body.ResetHTTPSAddr
 	// 部分更新语义：未提交的字段沿用旧值，避免 API 调用方只改模式时清空
 	// 监听地址/ACME/SAN。前端目前发全量，但 API 不能依赖调用方。
 	if strings.TrimSpace(string(in.Mode)) == "" {
 		in.Mode = prev.Mode
 	}
-	if strings.TrimSpace(in.HTTPSAddr) == "" {
+	if resetAddr && in.Mode != tlsmgr.ModeOff {
+		writeErr(w, http.StatusBadRequest, "仅关闭 HTTPS（off）时可清空已保存的监听地址")
+		return
+	}
+	if resetAddr {
+		in.HTTPSAddr = "" // ApplySettings 归一为默认值；随后删除设置键
+	} else if strings.TrimSpace(in.HTTPSAddr) == "" {
 		in.HTTPSAddr = prev.HTTPSAddr
 	}
 	if in.SelfSignedSANs == nil {
@@ -322,14 +342,14 @@ func (s *Server) tlsSaveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := s.tlsMgr.Settings()
-	writeAddr := prev.HTTPSAddr != next.HTTPSAddr
-	if writeAddr && next.Mode != tlsmgr.ModeOff {
+	writeAddr := !resetAddr && prev.HTTPSAddr != next.HTTPSAddr
+	if writeAddr {
 		// 保存前试绑一次，避免把端口冲突/无权限的地址写进设置后重启起不来。
-		// 但当前进程正监听的地址必然 EADDRINUSE：状态页显示的是运行地址，
-		// 用户不动地址直接保存（只改 HSTS 等）也会全量提交该地址，试绑必失败。
-		// 与运行地址相同时跳过试绑——重启后会重新监听同一地址，本来就是通的。
-		curAddr, curActive := s.tlsRuntime()
-		if !curActive || curAddr != next.HTTPSAddr {
+		// 当前进程正在监听的地址必然 EADDRINUSE：与运行地址相同时跳过试绑，
+		// 否则用户只改 HSTS 也会全量提交该地址而必然失败。明文模式 active=false
+		// 但 SetPlainRuntime 仍记录运行地址，所以这里不能看 active。
+		curAddr, _ := s.tlsRuntime()
+		if curAddr == "" || curAddr != next.HTTPSAddr {
 			ln, err := net.Listen("tcp", next.HTTPSAddr)
 			if err != nil {
 				_ = s.tlsMgr.ApplySettings(prev)
@@ -345,13 +365,24 @@ func (s *Server) tlsSaveSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "保存设置失败: "+err.Error())
 		return
 	}
+	if resetAddr {
+		if s.m == nil || s.m.pg == nil {
+			writeErr(w, http.StatusServiceUnavailable, "管理后台数据源(PostgreSQL)未连接")
+			return
+		}
+		if err := s.m.pg.DeleteSetting(settingTLSAddr); err != nil {
+			writeErr(w, http.StatusInternalServerError, "清空监听地址失败: "+err.Error())
+			return
+		}
+		s.tlsAddrSaved.Store(false)
+	}
 	tlsHSTS.Store(next.HSTS)
 	if writeAddr {
 		s.tlsAddrSaved.Store(true)
 	}
-	needsRestart := prev.Mode != next.Mode
+	needsRestart := prev.Mode != next.Mode || resetAddr
 	if writeAddr {
-		if activeAddr, active := s.tlsRuntime(); active && activeAddr != next.HTTPSAddr {
+		if activeAddr, _ := s.tlsRuntime(); activeAddr != "" && activeAddr != next.HTTPSAddr {
 			needsRestart = true
 		}
 	}

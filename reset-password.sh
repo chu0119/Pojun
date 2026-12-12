@@ -19,6 +19,8 @@
 #   ./reset-password.sh -H 127.0.0.1 -P 5433 -U autopentest -W pass -d pojun
 #   ./reset-password.sh -m docker                # docker 部署（读 .env 的 POSTGRES_*）
 #   ./reset-password.sh -m docker -c pg容器名 --exec docker
+#   ./reset-password.sh --clear-totp           # 同时清除 TOTP 第二因子（需能访问 data/mfa）
+#   ./reset-password.sh --clear-totp --data /opt/pojun/data   # 指定数据目录
 #
 # 安全：新密码经环境变量 + psql \getenv 传入（不进入进程 argv），并用 :'var'
 # 自动转义（防 SQL 注入）；数据库密码经 PGPASSWORD 传递，同样不进 argv。
@@ -36,6 +38,8 @@ CONTAINER=""       # docker 模式的 postgres 服务/容器名（默认 postgre
 EXEC_KIND=""       # compose | docker（docker 模式下用哪种 exec；空=自动）
 NEWPASS=""
 ASSUME_YES=0
+CLEAR_TOTP=0
+DATA_DIR=""
 
 die() { echo "错误：$*" >&2; exit 1; }
 info() { echo "· $*" >&2; }
@@ -58,6 +62,8 @@ while [[ $# -gt 0 ]]; do
     --exec)           EXEC_KIND="${2:-}"; shift 2 ;;
     -p|--new-password) NEWPASS="${2:-}"; shift 2 ;;
     -y|--yes)         ASSUME_YES=1; shift ;;
+    --clear-totp)     CLEAR_TOTP=1; shift ;;
+    --data)           DATA_DIR="${2:-}"; shift 2 ;;
     -h|--help)        usage ;;
     *) die "未知参数：$1（-h 查看用法）" ;;
   esac
@@ -233,3 +239,22 @@ fi
 
 unset POJUN_RESET_NEWPASS
 echo "✓ 已重置 POJUN 管理员密码。请用用户名 POJUN + 新密码登录（无需重启服务）。"
+
+if [[ "$CLEAR_TOTP" -eq 1 ]]; then
+  DD="$DATA_DIR"
+  if [[ -z "$DD" ]]; then
+    if [[ -n "$CONFIG" ]]; then
+      DD="$(dirname "$CONFIG")/data"
+    else
+      DD="data"
+    fi
+  fi
+  if [[ ! -e "$DD/mfa/totp.json" ]]; then
+    echo "· 未发现 $DD/mfa/totp.json（TOTP 可能未启用，或 Docker 卷路径不同）。"
+    echo "  Docker 部署请确认该路径对应容器内 /app/data（compose 的 ./data 卷）。"
+  elif rm -f "$DD/mfa/totp.json" 2>/dev/null; then
+    echo "✓ 已清除 TOTP 第二因子状态：$DD/mfa/totp.json（立即生效）"
+  else
+    echo "警告：无法删除 $DD/mfa/totp.json（权限不足？）。请手工删除，或运行 pojun-maint reset-admin-mfa。" >&2
+  fi
+fi

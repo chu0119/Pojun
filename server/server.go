@@ -74,6 +74,14 @@ type Server struct {
 	// 只发一次图片请求。key=profile id，value 为空占位。
 	visionProbing sync.Map
 
+	// adminCfg 是管理面加固配置的运行期快照（issue #34）：Host 白名单/路径前缀
+	// 每请求读取，保存后 reload 即生效，不重建路由。零值 = 全部关闭。
+	adminCfg atomic.Value // adminPolicy
+
+	// TOTP 第二因子（issue #34）：状态文件在 dataDir/mfa，挑战票据在进程内。
+	totp          *totpStore
+	mfaChallenges *mfaChallengeStore
+
 	// 文档预览（v0.4.21）：Office/PDF 取样转图片，单 worker 串行（LibreOffice
 	// 的 UserInstallation 不能并发），queue 只放 artifact id。
 	previewOnce    sync.Once
@@ -245,6 +253,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[provKey]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
 	s.jwtKey.Store(key)
+	s.totp = newTOTPStore(dataDir)
+	s.mfaChallenges = newMFAChallengeStore()
+	s.reloadAdminGuard()
 	// 资源自适应在设置页开启时可能修改 GOMAXPROCS/GOMEMLIMIT；先记下进程
 	// 启动值（Go 1.25+ 默认按 cgroup 配额算），关闭时才能原样恢复。
 	s.captureBaseRuntime()
@@ -957,6 +968,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/auth/status", s.authStatus)
 	mux.HandleFunc("POST /api/auth/init", s.authInit)
 	mux.HandleFunc("POST /api/auth/login", s.authLogin)
+	mux.HandleFunc("POST /api/auth/mfa/verify", s.authMFAVerify)
 	mux.HandleFunc("POST /api/auth/change-password", s.authChangePassword)
 
 	// 会话管理（审计 B1）— 默认走全局 JWT 鉴权 + 吊销检查
@@ -1167,6 +1179,15 @@ func (s *Server) Handler() http.Handler {
 	// 内置 HTTPS 与证书管理。
 	mux.HandleFunc("GET /api/tls/status", s.tlsStatus)
 	mux.HandleFunc("PUT /api/tls/settings", s.tlsSaveSettings)
+	// 管理面加固（issue #34）：Host 白名单/路径前缀，边界变更要求当前密码。
+	mux.HandleFunc("GET /api/admin/hardening", s.adminHardeningGet)
+	mux.HandleFunc("PUT /api/admin/hardening", s.adminHardeningPut)
+	// TOTP 第二因子（issue #34）：管理端点受 requireAuth；登录验证走 /api/auth/。
+	mux.HandleFunc("GET /api/mfa/status", s.mfaStatus)
+	mux.HandleFunc("POST /api/mfa/setup", s.mfaSetup)
+	mux.HandleFunc("POST /api/mfa/enable", s.mfaEnable)
+	mux.HandleFunc("POST /api/mfa/disable", s.mfaDisable)
+	mux.HandleFunc("POST /api/mfa/recovery-codes/regenerate", s.mfaRegenerateRecovery)
 	mux.HandleFunc("POST /api/tls/import", s.tlsImport)
 	mux.HandleFunc("POST /api/tls/selfsigned", s.tlsSelfSigned)
 	mux.HandleFunc("POST /api/tls/acme", s.tlsACMECreate)
@@ -1414,7 +1435,10 @@ func (s *Server) Handler() http.Handler {
 	// frontend shell swallows it.
 	root.Handle("/api", api)
 	root.Handle("/", s.webuiHandler())
-	return root
+	// 静态页面同样需要 CSP/HSTS/XFO：只包 /api 的话 HTML 响应没有安全头。
+	// API 会经过内层同名中间件，重复设置相同值无副作用。
+	// adminGuard 在外壳层完成 Host/前缀判定，产生的 400/404 同样带安全头。
+	return securityHeaders(s.adminGuard(root))
 }
 
 // --- handlers ---

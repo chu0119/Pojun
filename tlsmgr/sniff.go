@@ -201,6 +201,11 @@ func normalizeHost(host string) string {
 	return strings.ToLower(strings.TrimSuffix(host, "."))
 }
 
+// NormalizeHost 暴露归一化语义给管理面 Host 白名单（issue #34）：去端口、
+// 去方括号、小写、去尾点。只导出归一化，不导出 hostAllowed——后者没有
+// IP/CIDR 语义，白名单匹配由 server 侧实现。
+func NormalizeHost(host string) string { return normalizeHost(host) }
+
 func hostAllowed(host string, allowed map[string]bool) bool {
 	if allowed[host] {
 		return true

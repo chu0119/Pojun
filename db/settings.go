@@ -43,6 +43,14 @@ ON CONFLICT (key) DO NOTHING`, key, value)
 	return n > 0, nil
 }
 
+// DeleteSetting removes a setting. Clearing tls_https_addr must be a real DELETE:
+// ApplySettings("") normalizes an empty address back to ":8787", so writing ""
+// would not restore the -addr fallback.
+func (d *DB) DeleteSetting(key string) error {
+	_, err := d.Exec(`DELETE FROM settings WHERE key=$1`, key)
+	return err
+}
+
 // GetBool returns the boolean setting, or def when unset/unparseable.
 func (d *DB) GetBool(key string, def bool) bool {
 	v, ok, err := d.GetSetting(key)

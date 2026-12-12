@@ -3,6 +3,7 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -130,6 +131,84 @@ func TestDiagnosticsExportZip(t *testing.T) {
 	for _, want := range []string{"manifest.json", "findings.json", "tasks.json", "intents.json", "logs.json", "traffic.json"} {
 		if !names[want] {
 			t.Fatalf("zip 缺 %s（实际: %v）", want, names)
+		}
+	}
+}
+
+// 管理面加固配置（Host 清单/前缀）与 TOTP 状态不得进入诊断包：
+// Host 清单是部署拓扑，TOTP 种子/恢复码是登录凭据。
+func TestDiagnosticsExcludeAdminHardeningAndMFA(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		t.Skip("no test database configured")
+	}
+	d, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	const hostSentinel = "diag-secret-host.example"
+	const prefixSentinel = "/p-diagsecret"
+	keys := []string{adminHostsEnabledKey, adminHostsKey, adminPrefixEnabledKey, adminPrefixKey}
+	for k, v := range map[string]string{
+		adminHostsEnabledKey:  "true",
+		adminHostsKey:         hostSentinel,
+		adminPrefixEnabledKey: "true",
+		adminPrefixKey:        prefixSentinel,
+	} {
+		if err := d.SetSetting(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, k := range keys {
+			_ = d.DeleteSetting(k)
+		}
+	})
+
+	dir := t.TempDir()
+	totp := newTOTPStore(dir)
+	secret, err := generateTOTPSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := totp.setPending(secret, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Server{m: &Manager{pg: d}, engine: &Engine{}, totp: totp}
+	req := httptest.NewRequest(http.MethodGet, "/api/diagnostics/export?detail=1", nil)
+	rec := httptest.NewRecorder()
+	s.handleDiagnosticsExport(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+	if err != nil {
+		t.Fatalf("zip 解析失败: %v", err)
+	}
+	for _, f := range zr.File {
+		name := strings.ToLower(f.Name)
+		if strings.Contains(name, "mfa") || strings.Contains(name, "totp") {
+			t.Fatalf("诊断包出现第二因子文件：%s", f.Name)
+		}
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, needle := range []string{hostSentinel, prefixSentinel, secret} {
+			if bytes.Contains(data, []byte(needle)) {
+				t.Fatalf("%s 泄漏敏感值 %q", f.Name, needle)
+			}
+		}
+		if bytes.Contains(data, []byte(`"admin.`)) {
+			t.Fatalf("%s 出现管理面加固设置键", f.Name)
 		}
 	}
 }

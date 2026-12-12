@@ -7,6 +7,7 @@ import Link from "next/link";
 import { CircleAlertIcon, RotateCcwIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { withBase } from "@/lib/base-path";
 
 // 路由级错误边界。
 //
@@ -59,7 +60,7 @@ export default function AppError({ error, reset }: ErrorProps) {
           variant="outline"
           onClick={() => {
             // 静态导出下没有服务端路由，硬跳比 router.push 更可靠。
-            window.location.href = "/";
+            window.location.href = withBase("/");
           }}
         >
           返回首页

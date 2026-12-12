@@ -12,6 +12,7 @@ import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogT
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api } from "@/lib/api";
+import { withBase } from "@/lib/base-path";
 import { auth } from "@/lib/auth";
 
 // 认证页防指纹约定（公网部署场景）：
@@ -22,6 +23,11 @@ import { auth } from "@/lib/auth";
 export default function LoginPage() {
   const router = useRouter();
   const [password, setPassword] = useState("");
+  // 第二因子阶段：密码只在 React state 里，切换阶段即清空。
+  const [stage, setStage] = useState<"password" | "totp">("password");
+  const [code, setCode] = useState("");
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [recoveryMode, setRecoveryMode] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(true);
@@ -48,7 +54,7 @@ export default function LoginPage() {
     const token = auth.getToken();
     if (token) {
       auth.setToken(token);
-      window.location.replace("/function/tasks");
+      window.location.replace(withBase("/function/tasks"));
       return;
     }
     api
@@ -60,35 +66,74 @@ export default function LoginPage() {
       .finally(() => setChecking(false));
   }, [router]);
 
+  function finishLogin(token: string, mustChange?: boolean) {
+    auth.setToken(token);
+    if (mustChange) {
+      // 首次启动密码：先设置新密码，再进入主界面。
+      router.replace("/setup?force=1");
+    } else {
+      window.location.replace(withBase("/function/tasks"));
+    }
+  }
+
+  function describeLoginError(e: unknown, mfaStage: boolean): string {
+    const err = e as Error & { status?: number };
+    if (!err.status) return "无法连接到后端服务，请确认服务已启动";
+    if (err.status === 429) return err.message || "尝试过于频繁，账号已临时锁定，请稍后再试";
+    if (err.status === 503) return err.message || "第二因子状态不可用，请稍后重试";
+    if (mfaStage) {
+      return err.status === 401 ? err.message || "验证码或恢复码错误" : err.message || "验证失败，请稍后再试";
+    }
+    if (err.status === 403 && err.message.includes("未初始化")) return "密码尚未初始化，请先完成首次设置";
+    if (err.status === 401) return "用户名或密码错误";
+    return err.message || "登录失败，请稍后再试";
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!agreed) {
-      setError("请先阅读并同意《安全与合规声明》");
+    if (stage === "password") {
+      if (!agreed) {
+        setError("请先阅读并同意《安全与合规声明》");
+        return;
+      }
+      setLoading(true);
+      setError("");
+      try {
+        const r = await api.login("POJUN", password);
+        if (r.mfa_required) {
+          setPassword("");
+          setStage("totp");
+          return;
+        }
+        if (!r.token) {
+          setError("登录响应异常，请稍后重试");
+          return;
+        }
+        finishLogin(r.token, r.must_change_password);
+      } catch (e) {
+        setError(describeLoginError(e, false));
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    const payload = recoveryMode ? { recovery_code: recoveryCode.trim() } : { code: code.trim() };
+    if (recoveryMode ? !payload.recovery_code : !/^\d{6}$/.test(payload.code ?? "")) {
+      setError(recoveryMode ? "请输入恢复码" : "请输入 6 位验证码");
       return;
     }
     setLoading(true);
     setError("");
     try {
-      // 服务端契约：/api/auth/login 只接受固定用户名（POJUN/ARTEX，见 server/auth.go），
-      // 页面不再渲染用户名字段。该字面量仍会出现在导出的公开 JS 里——静态导出无法隐藏。
-      const { token } = await api.login("POJUN", password);
-      auth.setToken(token);
-      window.location.replace("/function/tasks");
+      const r = await api.mfaVerify(payload);
+      finishLogin(r.token, r.must_change_password);
     } catch (e) {
-      const err = e as Error & { status?: number };
-      if (!err.status) {
-        setError("无法连接到后端服务，请确认服务已启动");
-      } else if (err.status === 429) {
-        setError(err.message || "尝试过于频繁，账号已临时锁定，请稍后再试");
-      } else if (err.status === 403 && err.message.includes("未初始化")) {
-        setError("密码尚未初始化，请先完成首次设置");
-      } else if (err.status === 401) {
-        setError("用户名或密码错误");
-      } else {
-        setError(err.message || "登录失败，请稍后再试");
-      }
+      setError(describeLoginError(e, true));
     } finally {
       setLoading(false);
+      setCode("");
+      setRecoveryCode("");
     }
   }
 
@@ -158,65 +203,149 @@ export default function LoginPage() {
             </div>
             <div>
               <h1 className="font-semibold text-2xl tracking-tight">控制台登录</h1>
-              <p className="mt-1.5 text-muted-foreground text-sm">仅限授权运维人员访问</p>
+              <p className="mt-1.5 text-muted-foreground text-sm">
+                {stage === "totp" ? "两步验证" : "仅限授权运维人员访问"}
+              </p>
             </div>
           </div>
 
           <form onSubmit={handleSubmit} className="flex flex-col gap-5">
-            <div className="space-y-1.5">
-              <Label htmlFor="password" className="text-muted-foreground text-xs">密码</Label>
-              <div className="relative">
-                <Input
-                  id="password"
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  autoFocus
-                  autoComplete="current-password"
-                  onFocus={() => setFocused(true)}
-                  onBlur={() => setFocused(false)}
-                  className="border-border/60 pr-10 transition-shadow duration-200"
-                />
-                <div
-                  aria-hidden
-                  className={`absolute -bottom-px left-1/2 h-px -translate-x-1/2 bg-primary transition-all duration-300 ${
-                    focused ? "w-full opacity-100" : "w-0 opacity-0"
-                  }`}
-                />
-              </div>
-            </div>
-            <div className="flex items-start gap-2">
-              <Checkbox
-                id="agree-terms"
-                checked={agreed}
-                onCheckedChange={(v) => setAgreed(v === true)}
-                className="mt-0.5"
-              />
-              <Label htmlFor="agree-terms" className="font-normal text-muted-foreground text-sm leading-relaxed">
-                我已阅读并同意
-                <button
-                  type="button"
-                  onClick={() => setTermsOpen(true)}
-                  className="mx-0.5 font-medium text-primary underline-offset-4 hover:underline"
-                >
-                  《安全与合规声明》
-                </button>
-              </Label>
-            </div>
+            {stage === "password" ? (
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor="username" className="text-muted-foreground text-xs">用户名</Label>
+                  <Input
+                    id="username"
+                    value="POJUN"
+                    readOnly
+                    className="border-border/60 bg-muted/50 font-mono text-muted-foreground"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="password" className="text-muted-foreground text-xs">密码</Label>
+                  <div className="relative">
+                    <Input
+                      id="password"
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="••••••••"
+                      autoFocus
+                      autoComplete="current-password"
+                      onFocus={() => setFocused(true)}
+                      onBlur={() => setFocused(false)}
+                      className="border-border/60 pr-10 transition-shadow duration-200"
+                    />
+                    <div
+                      aria-hidden
+                      className={`absolute -bottom-px left-1/2 h-px -translate-x-1/2 bg-primary transition-all duration-300 ${
+                        focused ? "w-full opacity-100" : "w-0 opacity-0"
+                      }`}
+                    />
+                  </div>
+                </div>
+                <div className="flex items-start gap-2">
+                  <Checkbox
+                    id="agree-terms"
+                    checked={agreed}
+                    onCheckedChange={(v) => setAgreed(v === true)}
+                    className="mt-0.5"
+                  />
+                  <Label htmlFor="agree-terms" className="font-normal text-muted-foreground text-sm leading-relaxed">
+                    我已阅读并同意
+                    <button
+                      type="button"
+                      onClick={() => setTermsOpen(true)}
+                      className="mx-0.5 font-medium text-primary underline-offset-4 hover:underline"
+                    >
+                      《安全与合规声明》
+                    </button>
+                  </Label>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor="totp-code" className="text-muted-foreground text-xs">
+                    {recoveryMode ? "恢复码" : "两步验证码"}
+                  </Label>
+                  {recoveryMode ? (
+                    <Input
+                      id="totp-code"
+                      value={recoveryCode}
+                      onChange={(e) => setRecoveryCode(e.target.value)}
+                      placeholder="XXXX-XXXX-XXXX-XXXX-…"
+                      autoFocus
+                      autoComplete="one-time-code"
+                      className="border-border/60 font-mono"
+                    />
+                  ) : (
+                    <Input
+                      id="totp-code"
+                      value={code}
+                      onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      placeholder="000000"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      autoFocus
+                      className="border-border/60 text-center font-mono text-lg tracking-[0.5em]"
+                    />
+                  )}
+                  <p className="text-muted-foreground text-xs">
+                    {recoveryMode
+                      ? "恢复码只能使用一次；用尽后请在设置页重新生成。"
+                      : "请输入身份验证器中的 6 位验证码，前后各 30 秒内有效。"}
+                  </p>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRecoveryMode(!recoveryMode);
+                      setError("");
+                    }}
+                    className="font-medium text-primary underline-offset-4 hover:underline"
+                  >
+                    {recoveryMode ? "使用验证器验证码" : "使用恢复码"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStage("password");
+                      setCode("");
+                      setRecoveryCode("");
+                      setError("");
+                    }}
+                    className="text-muted-foreground underline-offset-4 hover:underline"
+                  >
+                    返回密码登录
+                  </button>
+                </div>
+              </>
+            )}
             {error && (
               <p className="animate-in fade-in slide-in-from-top-1 text-destructive text-sm">{error}</p>
             )}
             <Button
               type="submit"
               className="h-10 w-full font-medium tracking-wide transition-all duration-200 hover:shadow-md"
-              disabled={loading || !password || !agreed}
+              disabled={
+                loading ||
+                (stage === "password"
+                  ? !password || !agreed
+                  : recoveryMode
+                    ? !recoveryCode.trim()
+                    : !/^\d{6}$/.test(code))
+              }
             >
               {loading ? (
                 <span className="flex items-center gap-2">
                   <span className="inline-block size-3 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                  登录中…
+                  {stage === "totp" ? "验证中…" : "登录中…"}
                 </span>
+              ) : stage === "totp" ? (
+                "验 证"
               ) : (
                 "登 录"
               )}

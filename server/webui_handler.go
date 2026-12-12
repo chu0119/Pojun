@@ -72,6 +72,23 @@ type webuiHandler struct {
 	// the document namespace only (POJUN_WEBUI_SHELL_FALLBACK=1). Set once, at
 	// construction: one process must not serve two different 404 contracts.
 	shellFallback bool
+	// prefixFn 每请求读当前路径前缀（issue #34）：nil = 无前缀。保存前缀后
+	// reloadAdminGuard 即改快照，下次响应就按新前缀替换哨兵，不重建 handler。
+	prefixFn func() string
+}
+
+// prefix 返回当前路径前缀（"" = 关闭）。applyBasePrefix 对无哨兵内容是纯
+// bytes.Contains 扫描，代价可忽略。
+func (h *webuiHandler) prefix() string {
+	if h.prefixFn == nil {
+		return ""
+	}
+	return h.prefixFn()
+}
+
+// withPrefix 把构建期哨兵替换成当前前缀（无哨兵时原样返回）。
+func (h *webuiHandler) withPrefix(b []byte) []byte {
+	return applyBasePrefix(b, h.prefix())
 }
 
 func newWebuiHandler(root fs.FS) *webuiHandler {
@@ -192,6 +209,7 @@ func (h *webuiHandler) serveAsset(w http.ResponseWriter, r *http.Request, p stri
 		h.notFoundAsset(w)
 		return
 	}
+	b = h.withPrefix(b)
 	if strings.HasPrefix(p, "_next/static/") {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
@@ -234,7 +252,7 @@ func (h *webuiHandler) serveDoc(w http.ResponseWriter, r *http.Request, p string
 			if shell, ok := h.docs["index.html"]; ok {
 				w.Header().Set("Cache-Control", "no-cache")
 				w.Header().Set("Vary", "Accept")
-				http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(shell))
+				http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(h.withPrefix(shell)))
 				return
 			}
 		}
@@ -244,7 +262,7 @@ func (h *webuiHandler) serveDoc(w http.ResponseWriter, r *http.Request, p string
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Vary", "Accept")
 	w.Header().Set("ETag", `"`+docETag(h.build, name)+`"`)
-	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(h.withPrefix(b)))
 }
 
 func (h *webuiHandler) serve404Doc(w http.ResponseWriter, r *http.Request) {

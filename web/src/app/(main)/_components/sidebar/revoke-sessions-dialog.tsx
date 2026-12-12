@@ -15,6 +15,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { api } from "@/lib/api";
+import { withBase } from "@/lib/base-path";
 
 // 审计 B1：吊销全部已登录会话（含当前设备）。管理面危险操作——后端要求
 // confirm:true，前端在此给出二次确认弹窗；成功后清本地 token 跳登录页。
@@ -34,7 +35,7 @@ export function RevokeSessionsDialog({
       .then(() => {
         toast.success("已吊销全部会话，请重新登录");
         // 硬跳转拿全新登录态（token 已失效，保留它只会反复 401）
-        window.location.href = "/login";
+        window.location.href = withBase("/login");
       })
       .catch((err) => toast.error(`吊销失败：${(err as Error).message}`))
       .finally(() => {

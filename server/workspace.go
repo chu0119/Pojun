@@ -41,13 +41,18 @@ const (
 // 空间里顺手删一棵目录树。
 //
 // 只拦删除，不禁读写——agent 仍要能往这些目录里写东西。
-var workspaceProtectedDirs = []string{"traffic", "evidence", "nuclei-templates"}
+// workspaceProtectedDirs 追加 TOTP 第二因子状态目录（issue #34）：删掉会让
+// 管理员失去第二因子（或留下无法登录的实例）。
+var workspaceProtectedDirs = []string{"traffic", "evidence", "nuclei-templates", "mfa"}
 
 // workspaceSecretNames 是平台自己的密钥/凭据文件：工作区**删除**必须拦截。
 // jwt.key 能自签登录 token，vault.key 是凭据保险库主密钥——通过文件管理器
 // 删掉它们等于破坏认证与加密根基（旧版本/手工放置在 data 根下时兜底）。
 var workspaceSecretNames = map[string]bool{
-	"vault.key": true, "jwt.key": true,
+	"vault.key": true, "jwt.key": true, "sync_ed25519.key": true, "gh.env": true,
+	// 自定义布局把 config.json 放在 data 目录时，工作区读接口会把它当普通文件
+	// 返回（内含数据库 DSN）；一次性密码同理。按密钥处理（#34 对齐内部版）。
+	"config.json": true, "initial-admin-password.txt": true,
 }
 
 // wsProtected reports whether an absolute path is one of the protected system
@@ -91,6 +96,9 @@ func (s *Server) wsSecret(abs string) bool {
 	baseReal := filepath.Clean(s.m.dir)
 	if resolved, err := filepath.EvalSymlinks(baseReal); err == nil {
 		baseReal = filepath.Clean(resolved)
+	}
+	if pathWithin(filepath.Join(baseReal, "mfa"), real) {
+		return true
 	}
 	return pathWithin(filepath.Join(baseReal, "tls"), real)
 }
@@ -203,6 +211,12 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "路径不存在")
 		return
 	}
+	// 密钥目录（data/tls、data/mfa）连目录列表都不给：即使读不到内容，
+	// 也能确认私钥文件存在、大小与更新时间，并据此做后续攻击。
+	if s.wsSecret(abs) {
+		writeErr(w, 403, "系统密钥目录不可浏览")
+		return
+	}
 	if !fi.IsDir() {
 		writeErr(w, 400, "不是目录")
 		return
@@ -242,6 +256,10 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 	abs, ok := s.wsResolve(r.URL.Query().Get("path"))
 	if !ok {
 		writeErr(w, 400, "非法路径")
+		return
+	}
+	if s.wsSecret(abs) {
+		writeErr(w, 403, "系统密钥文件不可读取")
 		return
 	}
 	fi, err := os.Stat(abs)
@@ -284,6 +302,10 @@ func (s *Server) wsWrite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "非法路径")
 		return
 	}
+	if s.wsSecret(abs) {
+		writeErr(w, 403, "系统密钥文件不可写入")
+		return
+	}
 	// 覆盖系统数据目录里的文件同样会破坏数据（traffic 索引、证据 blob）。
 	if s.wsProtected(abs) {
 		writeErr(w, 403, "系统数据目录不可写入（"+strings.Join(workspaceProtectedDirs, " / ")+"）")
@@ -316,6 +338,10 @@ func (s *Server) wsMkdir(w http.ResponseWriter, r *http.Request) {
 	abs, ok := s.wsResolve(req.Path)
 	if !ok || abs == filepath.Clean(s.m.dir) {
 		writeErr(w, 400, "非法路径")
+		return
+	}
+	if s.wsSecret(abs) {
+		writeErr(w, 403, "平台密钥目录不可写入")
 		return
 	}
 	if s.wsProtected(abs) {
@@ -367,6 +393,10 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "非法路径")
 		return
 	}
+	if s.wsSecret(abs) {
+		writeErr(w, 403, "系统密钥文件不可下载")
+		return
+	}
 	fi, err := os.Stat(abs)
 	if err != nil || fi.IsDir() {
 		writeErr(w, 404, "文件不存在")
@@ -410,6 +440,10 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		destAbs, okd := s.wsResolve(filepath.Join(s.wsRel(dirAbs), name))
+		if s.wsSecret(destAbs) {
+			writeErr(w, 403, "平台密钥文件不可写入")
+			continue
+		}
 		if !okd {
 			continue
 		}

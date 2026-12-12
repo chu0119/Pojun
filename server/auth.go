@@ -584,7 +584,31 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "用户名或密码错误")
 		return
 	}
-	loginLimit.recordSuccess(clientIP(r))
+	// 第二因子：密码正确不等于登录成功。TOTP 开启时不签发 JWT、不清登录
+	// 失败计数，只发一张 5 分钟的不透明挑战票据（pojun_mfa Cookie）。
+	ip := clientIP(r)
+	state, stateErr := s.totp.snapshot()
+	if stateErr != nil {
+		log.Printf("[auth] 读取 TOTP 状态失败: %v", stateErr)
+		writeErr(w, http.StatusServiceUnavailable, "第二因子状态不可用，请稍后重试")
+		return
+	}
+	if state.Enabled {
+		token, ok := s.mfaChallenges.create(ip, r.UserAgent(), state.Epoch, time.Now())
+		if !ok {
+			writeErr(w, http.StatusServiceUnavailable, "登录挑战创建失败，请稍后重试")
+			return
+		}
+		s.setMFACookie(w, r, token)
+		logMFAAudit("challenge_created", ip, "")
+		writeJSON(w, 200, map[string]any{
+			"mfa_required": true,
+			"methods":      []string{"totp", "recovery"},
+			"expires_in":   int(mfaChallengeTTL / time.Second),
+		})
+		return
+	}
+	loginLimit.recordSuccess(ip)
 	tok, err := signJWT(s.currentJWTKey())
 	if err != nil {
 		writeErr(w, 500, "token 生成失败")

@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { api, sseUrl } from "@/lib/api";
+import { withBase } from "@/lib/base-path";
 import type { UpdateCheck, UpdateProgress, UpdateProxyTestResult } from "@/lib/types";
 
 /** 等待新版本上线的最长时间。一次升级要经过三次进程启动（暂存 → 换装 → 新版），
@@ -72,7 +73,7 @@ function describeLastUpdate(info: UpdateCheck): string | null {
 /** /api/version（鉴权）：服务器版本 + 内嵌前端代次。 */
 type ServerVersion = { version?: string; web_build?: string };
 async function fetchServerVersion(): Promise<ServerVersion> {
-  const r = await fetch("/api/version", { cache: "no-store" });
+  const r = await fetch(withBase("/api/version"), { cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return (await r.json()) as ServerVersion;
 }
@@ -143,7 +144,7 @@ export function UpdateCard() {
       await sleep(2000);
       try {
         // /api/health 已去身份（公网指纹治理）：版本查询走鉴权的 /api/version。
-        const r = await fetch("/api/version", { cache: "no-store" });
+        const r = await fetch(withBase("/api/version"), { cache: "no-store" });
         if (r.ok) {
           const j = (await r.json()) as { version?: string; web_build?: string };
           const versionChanged = !!j.version && j.version !== fromVersion;
@@ -220,7 +221,7 @@ export function UpdateCard() {
         window.setTimeout(async () => {
           if (settled) return;
           try {
-            const r = await fetch("/api/version", { cache: "no-store" });
+            const r = await fetch(withBase("/api/version"), { cache: "no-store" });
             if (r.ok) {
               const j = (await r.json()) as { version?: string };
               if (j.version && j.version !== baseline.version) {
