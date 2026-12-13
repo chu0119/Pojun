@@ -33,6 +33,10 @@ var (
 		"编排 Agent 调用了 pause_task 工具暂停本任务。本次 Planner/Worker 运行被主动取消；运行中的意图会退回 frontier(open)，恢复后重新执行")
 	AbortTaskDeleted = cause("task_deleted", "任务被删除",
 		"任务正在删除（DELETE /api/tasks/{id}），删除屏障已取消该任务正在运行的 Planner、Worker 和主 Agent；本次运行结果不会再被使用")
+	// AbortPausedEgressUnreachable 是平台侧「目标连续不可达」熔断（v0.4.137 下放）：
+	// 近窗口内全部目标请求都在连接阶段失败、没有任何成功请求时自动暂停，避免继续烧 token。
+	AbortPausedEgressUnreachable = cause("paused_egress_unreachable", "目标连续不可达，平台自动暂停",
+		"近 15 分钟内该任务的目标请求全部在连接阶段失败（timeout/refused/no route），没有任何成功请求，平台已自动暂停任务以避免继续消耗 token。已写入的事实、资产、漏洞与证据全部保留；更换出口或目标恢复后，在任务页点「继续」即可恢复")
 	AbortPausedOnReload = cause("paused_on_reload", "后端恢复了任务的暂停状态",
 		"后端启动时根据数据库中持久化的状态恢复了任务暂停。本次运行被取消；正常情况下恢复阶段没有正在运行的 Agent")
 	AbortGoalMet = cause("goal_met", "规划者判定任务目标已达成",

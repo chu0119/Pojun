@@ -111,6 +111,10 @@ type Engine struct {
 
 	bc *Broadcaster // live activity pub/sub (SSE)
 
+	// 目标连续不可达熔断（v0.12.18 下放 v0.4.137）：窗口观察器 + 平台自动暂停回调。
+	egress    *egressBreaker
+	autoPause func(*Task, error)
+
 	started  sync.Map // taskID -> bool, so Run is idempotent per task
 	lastAct  sync.Map // taskID -> int64 unix, last planner/worker activity (heartbeat)
 	llmCalls sync.Map // taskID -> *int64, actual planner/worker/main-agent LLM calls
@@ -535,7 +539,7 @@ func (e *Engine) autoAttributeCompany(t *Task) {
 }
 
 func NewEngine(m *Manager) *Engine {
-	return &Engine{m: m, debounce: 800 * time.Millisecond, bc: NewBroadcaster(),
+	return &Engine{m: m, debounce: 800 * time.Millisecond, bc: NewBroadcaster(), egress: newEgressBreaker(),
 		execCancel: map[string]context.CancelCauseFunc{}, execCtx: map[string]context.Context{},
 		work: map[int64]*workExecution{}, steerBox: map[int64][]string{},
 		runtimes: map[string]*taskRuntime{}}
@@ -901,7 +905,51 @@ func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
 	}
 	e.bc.Publish(t.ID, r)
 	e.touch(t.ID)
+	// 目标连续不可达熔断（v0.12.18 下放 v0.4.137）：活动落库后观察窗口。
+	e.observeEgress(t, r)
 	return r
+}
+
+// observeEgress 在活动落库后运行「目标连续不可达」熔断（v0.12.18）：
+// 连续连接失败且窗口内无成功请求时，先写红色告警，再自动暂停任务（保留产出）。
+// 只消费 tool_use/tool_result，自己写出的 system/error 活动不会再次触发。
+func (e *Engine) observeEgress(t *Task, r db.Activity) {
+	if e == nil || e.egress == nil || t == nil {
+		return
+	}
+	warn, pause := e.egress.observe(t.ID, r)
+	if warn != nil {
+		e.emitActivity(t, *warn)
+	}
+	if !pause || e.IsPaused(t.ID) {
+		return
+	}
+	e.emitActivity(t, db.Activity{Worker: "system", Kind: "error", IsError: true,
+		Summary: "近 15 分钟全部目标请求连接失败且没有任何成功请求：已暂时暂停任务以避免继续消耗 token；将按 5/15/30/60/120 分钟退避自动恢复重试。已写入的事实、资产、漏洞与证据全部保留，也可在任务页手动「继续」。"})
+	if e.autoPause != nil {
+		go e.autoPause(t, agent.AbortPausedEgressUnreachable)
+		return
+	}
+	e.Pause(t.ID, agent.AbortPausedEgressUnreachable)
+}
+
+// SetAutoPause 装配「平台自动暂停」的落地回调：server 侧负责 DB 持久化、
+// 取消在跑会话与补偿；engine 只在判定命中时调用。
+func (e *Engine) SetAutoPause(fn func(*Task, error)) { e.autoPause = fn }
+
+// ForgetEgress 清零指定任务的「连续不可达」窗口（自动恢复重试前调用）。
+func (e *Engine) ForgetEgress(taskID string) {
+	if e != nil && e.egress != nil {
+		e.egress.forget(taskID)
+	}
+}
+
+// EmitSystemActivity 供 server 侧写入一条系统活动（例如自动恢复说明）。
+func (e *Engine) EmitSystemActivity(t *Task, summary string) {
+	if e == nil || t == nil || strings.TrimSpace(summary) == "" {
+		return
+	}
+	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
 }
 
 // appendActivity persists one activity row, retrying briefly on write failure.
@@ -1080,9 +1128,10 @@ func (e *Engine) StopAll() {
 //	小时零规划轮、零新意图——「运行中 Worker」恒为 0，任务状态仍是 running
 //	却什么都不干。重启服务立即恢复。
 //
-//	15 分钟的由来：实测一轮规划（1M 上下文 + 几十次工具调用）3–5 分钟，15 分钟
-//	给三倍冗余；同时保证「上游卡死」最多浪费 15 分钟就自愈，不会无限期哑火。
-const plannerRoundTimeout = 15 * time.Minute
+//	20 分钟的由来（v0.12.17 同步公开版）：实测一轮规划（1M 上下文 + 几十次工具
+//	调用）3–5 分钟，20 分钟给四倍冗余；同时保证「上游卡死」最多浪费 20 分钟就
+//	自愈，不会无限期哑火。15 分钟实测会被大上下文 + 慢网关的长尾规划轮误杀。
+const plannerRoundTimeout = 20 * time.Minute
 
 // plannerRoundTimeoutOverride 让测试能用秒级上限验证「规划轮卡住也不拖死
 // planner 循环」。生产路径不设置它（保持 plannerRoundTimeout）。
