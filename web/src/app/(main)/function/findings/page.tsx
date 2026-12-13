@@ -18,6 +18,8 @@ import {
 import { toast } from "sonner";
 
 import { FindingRetestDialog } from "@/components/finding-retest-dialog";
+import { MetricStrip } from "@/components/console/metric-strip";
+import { PageHeader } from "@/components/page-header";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { Button } from "@/components/ui/button";
@@ -753,12 +755,12 @@ export default function FindingsPage() {
   }
 
   const statCards = [
-    { label: "发现总数", value: stats.total, icon: BugIcon },
-    { label: "待处理", value: stats.pending, tone: "text-amber-500", icon: ClockIcon },
-    { label: "严重", value: stats.critical, tone: "text-rose-600", icon: ShieldAlertIcon },
-    { label: "高危", value: stats.high, tone: "text-red-500", icon: TriangleAlertIcon },
-    { label: "中危", value: stats.medium, tone: "text-amber-500", icon: TriangleAlertIcon },
-    { label: "低危", value: stats.low, tone: "text-slate-500", icon: InfoIcon },
+    { label: "发现总数", value: stats.total, tone: "neutral" as const, icon: <BugIcon className="size-3" /> },
+    { label: "待处理", value: stats.pending, tone: "warn" as const, icon: <ClockIcon className="size-3" /> },
+    { label: "严重", value: stats.critical, tone: "danger" as const, icon: <ShieldAlertIcon className="size-3" /> },
+    { label: "高危", value: stats.high, tone: "danger" as const, icon: <TriangleAlertIcon className="size-3" /> },
+    { label: "中危", value: stats.medium, tone: "warn" as const, icon: <TriangleAlertIcon className="size-3" /> },
+    { label: "低危", value: stats.low, tone: "neutral" as const, icon: <InfoIcon className="size-3" /> },
   ];
 
   // 导出弹窗里「当前筛选」的条数:两个视图的筛选一致,只是统计口径来源不同。
@@ -817,36 +819,22 @@ export default function FindingsPage() {
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-semibold text-xl tracking-tight">发现</h1>
-          <p className="text-muted-foreground text-sm">跨任务漏洞汇总</p>
-        </div>
-        <Tabs value={view} onValueChange={(v) => setView(v as FindingView)}>
-          <TabsList>
-            <TabsTrigger value="flat">全部发现</TabsTrigger>
-            <TabsTrigger value="grouped">按任务分组</TabsTrigger>
-            <TabsTrigger value="asset">按资产</TabsTrigger>
-          </TabsList>
-        </Tabs>
-      </div>
+      <PageHeader
+        eyebrow="RESULTS / FINDINGS"
+        title="漏洞发现"
+        description="跨任务汇总已验证漏洞。强键（同根因 / CVE / 参数 / 端点）的重复上报会自动合并，弱键只给出合并候选；证据与来源保留在更新记录中。"
+        tabs={
+          <Tabs value={view} onValueChange={(v) => setView(v as FindingView)}>
+            <TabsList variant="line">
+              <TabsTrigger value="flat">全部发现</TabsTrigger>
+              <TabsTrigger value="grouped">按任务分组</TabsTrigger>
+              <TabsTrigger value="asset">按资产</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        }
+      />
       <div className="flex flex-1 flex-col gap-4 md:gap-6">
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
-          {statCards.map((stat) => {
-            const StatIcon = stat.icon;
-            return (
-              <Card key={stat.label} className="gap-1 py-4">
-                <CardHeader className="px-4">
-                  <CardDescription>{stat.label}</CardDescription>
-                  <CardTitle className={cn("flex items-center gap-2 text-2xl tabular-nums", stat.tone)}>
-                    <StatIcon className="size-5" aria-hidden="true" />
-                    {stat.value}
-                  </CardTitle>
-                </CardHeader>
-              </Card>
-            );
-          })}
-        </div>
+        <MetricStrip metrics={statCards} />
 
         <div className="flex flex-wrap items-center gap-2">
           <InputGroup className="w-full sm:w-72">
@@ -1035,7 +1023,7 @@ export default function FindingsPage() {
                     <div className="flex min-w-0 flex-wrap items-center gap-3">
                       <button
                         type="button"
-                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                        className="flex min-w-0 basis-full items-center gap-3 text-left lg:basis-0 lg:flex-1"
                         aria-expanded={groupOpen}
                         onClick={() => toggleGroup(key)}
                       >

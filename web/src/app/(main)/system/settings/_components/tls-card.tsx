@@ -93,6 +93,10 @@ export function TLSCard() {
   const pollStart = React.useRef(0);
 
   const applyInfo = React.useCallback((r: TLSStatusResp) => {
+    if (!r?.settings) {
+      setLoadError("证书状态不可用");
+      return;
+    }
     setInfo(r);
     setLoadError(null);
     setMode(r.settings.mode);
@@ -320,7 +324,7 @@ export function TLSCard() {
             </Badge>
           )}
           {needsRestart && (
-            <Badge variant="outline" className="border-amber-500/60 text-amber-600">
+            <Badge variant="outline" className="border-warning/60 text-warning">
               待重启生效
             </Badge>
           )}
@@ -351,8 +355,8 @@ export function TLSCard() {
         {st && (
           <>
             {st.last_error && (
-              <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
-                <TriangleAlertIcon className="mt-0.5 size-4 shrink-0 text-amber-600" />
+              <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+                <TriangleAlertIcon className="mt-0.5 size-4 shrink-0 text-warning" />
                 <span className="break-all">{st.last_error}</span>
               </div>
             )}
@@ -406,7 +410,7 @@ export function TLSCard() {
                 {cert ? (
                   <div className="space-y-1 text-muted-foreground">
                     <div className="flex items-center gap-2">
-                      <ShieldCheckIcon className="size-4 text-emerald-600" />
+                      <ShieldCheckIcon className="size-4 text-success" />
                       <span>{SOURCE_LABEL[cert.source] || cert.source}</span>
                       {stagingCert && <Badge variant="destructive">测试证书（浏览器不受信任）</Badge>}
                       {left !== null && !stagingCert && (

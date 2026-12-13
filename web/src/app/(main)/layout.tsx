@@ -3,31 +3,14 @@
 import type { ReactNode } from "react";
 import * as React from "react";
 
-import { AppSidebar } from "@/app/(main)/_components/sidebar/app-sidebar";
-import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { withBase } from "@/lib/base-path";
 import { auth } from "@/lib/auth";
-import { getClientCookie } from "@/lib/cookie.client";
-import {
-  SIDEBAR_COLLAPSIBLE_VALUES,
-  SIDEBAR_VARIANT_VALUES,
-  type SidebarCollapsible,
-  type SidebarVariant,
-} from "@/lib/preferences/layout";
-import { PREFERENCE_DEFAULTS } from "@/lib/preferences/preferences-config";
-import { cn } from "@/lib/utils";
+
+import { ConsoleShell } from "@/components/console/console-shell";
+import { EgressBanner } from "@/components/egress-banner";
+import { StatusBar } from "@/components/status-bar";
 
 import { MainContent } from "./_components/main-content";
-
-// Reads a layout-critical preference from the browser cookie (falls back to the
-// default during static-export prerender where document is unavailable). Kept
-// fully client-side so the app can be statically exported — no Server Actions /
-// next/headers.
-function readPref<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
-  if (typeof document === "undefined") return fallback;
-  const value = getClientCookie(key);
-  return value && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
-}
 
 export default function Layout({ children }: Readonly<{ children: ReactNode }>) {
   // Client-side auth gate — replaces the Next proxy/middleware that static export
@@ -38,50 +21,32 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
     if (auth.getToken()) {
       setAuthed(true);
     } else {
-      // 客户端守卫认为未登录时，必须同时清掉 cookie：否则 proxy.ts 仅凭
-      // “cookie 存在”就把我们从 /login 又重定向回主界面，与本守卫来回弹跳
-      // 形成无限重定向 → 白屏（cookie 与 localStorage 不一致时触发）。
+      // 客户端守卫认为未登录时，必须同时清掉 cookie：否则残留 cookie 会与
+      // 本守卫来回弹跳形成无限重定向 → 白屏（cookie 与 localStorage 不一致时触发）。
       auth.clearToken();
       window.location.href = withBase("/login");
     }
   }, []);
 
-  const defaultOpen = typeof document === "undefined" ? true : getClientCookie("sidebar_state") !== "false";
-  const variant = readPref<SidebarVariant>(
-    "sidebar_variant",
-    SIDEBAR_VARIANT_VALUES,
-    PREFERENCE_DEFAULTS.sidebar_variant,
-  );
-  const collapsible = readPref<SidebarCollapsible>(
-    "sidebar_collapsible",
-    SIDEBAR_COLLAPSIBLE_VALUES,
-    PREFERENCE_DEFAULTS.sidebar_collapsible,
-  );
-
-  if (!authed) return null;
+  // 静态导出的首帧 authed=false；直接 return null 会白屏，加载 JS/校验期间
+  // 给一个居中的过渡态（v0.7.6）。
+  if (!authed) {
+    return (
+      <div className="flex min-h-svh items-center justify-center gap-2 text-muted-foreground">
+        <div
+          aria-hidden
+          className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent"
+        />
+        <span className="text-sm">正在加载控制台…</span>
+      </div>
+    );
+  }
 
   return (
-    <SidebarProvider
-      defaultOpen={defaultOpen}
-      style={
-        {
-          "--sidebar-width": "calc(var(--spacing) * 68)",
-        } as React.CSSProperties
-      }
-    >
-      <AppSidebar variant={variant} collapsible={collapsible} />
-      <SidebarInset
-        className={cn(
-          "[html[data-content-layout=centered]_&>*]:mx-auto",
-          "[html[data-content-layout=centered]_&>*]:w-full",
-          "[html[data-content-layout=centered]_&>*]:max-w-screen-2xl",
-          "peer-data-[variant=inset]:border",
-          "[--dashboard-header-height:--spacing(12)]",
-          "min-w-0 overflow-x-hidden",
-        )}
-      >
-        <MainContent>{children}</MainContent>
-      </SidebarInset>
-    </SidebarProvider>
+    <ConsoleShell>
+      <StatusBar />
+      <EgressBanner />
+      <MainContent>{children}</MainContent>
+    </ConsoleShell>
   );
 }

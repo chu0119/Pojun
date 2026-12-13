@@ -211,7 +211,7 @@ function ToolEditor({
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4">
         {trafficGated && (
-          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-muted-foreground text-xs">
+          <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-muted-foreground text-xs">
             该工具依赖<b>流量捕获</b>。请先在「系统配置」开启流量捕获，才能绑定给 Agent 并启用。
           </div>
         )}
@@ -413,6 +413,7 @@ export default function ToolsPage() {
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
+          <div className="mb-1 font-mono text-[10px] text-muted-foreground uppercase tracking-[0.14em]">SYSTEM / TOOLS</div>
           <h1 className="font-semibold text-xl tracking-tight">工具</h1>
           <p className="text-muted-foreground text-sm">系统工具的描述/绑定，以及自定义工具(command/script/http)</p>
         </div>

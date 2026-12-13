@@ -1,6 +1,8 @@
 "use client";
 
 import * as React from "react";
+import { StatHero } from "@/components/stat-hero";
+import { taskStatusView } from "@/lib/status";
 
 import Link from "next/link";
 
@@ -344,6 +346,12 @@ const UNCATEGORIZED_VALUE = "uncategorized";
 // (done/failed/timeout 为终态);paused 才可继续。行内按钮与批量控制共用此判断,
 // 两边不会出现一个可点、另一个不可点的分歧。
 const PAUSABLE_STATUSES = new Set<TaskStatus>(["created", "queued", "running"]);
+
+// taskEffectiveStatus：created_only（只登记未开跑）是独立视图状态，优先于 paused/status。
+function taskEffectiveStatus(task: Task): string {
+  if (task.created_only) return "created_only";
+  return task.paused && PAUSABLE_STATUSES.has(task.status) ? "paused" : task.status;
+}
 const ARCHIVABLE_STATUSES = new Set<TaskStatus>(["paused", "done", "failed", "timeout"]);
 
 function taskControlAction(status: TaskStatus): "pause" | "resume" | null {
@@ -956,12 +964,44 @@ export default function TasksPage() {
   }, []);
 
   return (
-    <>
+    <div className="flex min-w-0 flex-col gap-5">
+      <StatHero
+        eyebrow="TARGETS / TASK QUEUE"
+        title="任务"
+        description="从目标接入到自主推进：管理任务描述、目标范围、LLM 配置链与执行状态。点击任务进入作战台查看 planner/worker 实时进展。"
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+          <BatchCreateDialog onCreated={refreshCategoriesAndTasks} />
+          <CreateTaskSheet
+            tasks={tasks}
+            categories={categories}
+            onCreated={refreshCategoriesAndTasks}
+            onCategoriesChanged={refreshCategoriesAndTasks}
+          />
+          </div>
+        }
+        stats={[
+          { label: "运行中", value: tasks.filter((t) => taskEffectiveStatus(t) === "running").length },
+          { label: "排队", value: tasks.filter((t) => taskEffectiveStatus(t) === "queued").length },
+          {
+            label: "漏洞",
+            value: tasks.reduce(
+              (n, t) =>
+                n +
+                (t.findings?.critical ?? 0) +
+                (t.findings?.high ?? 0) +
+                (t.findings?.medium ?? 0) +
+                (t.findings?.low ?? 0),
+              0,
+            ),
+          },
+        ]}
+      />
       {cleanupJobs.length > 0 && (
         <CleanupBanner jobs={cleanupJobs} retrying={retryingCleanup} onRetry={retryCleanup} />
       )}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-4">
-      <TabsList className="mx-4 lg:mx-6">
+      <TabsList variant="line" className="mb-1">
         <TabsTrigger value="current">当前任务</TabsTrigger>
         <TabsTrigger value="archived">已归档</TabsTrigger>
       </TabsList>
@@ -1153,12 +1193,12 @@ export default function TasksPage() {
                       label="ID"
                       activeField={sortField}
                       direction={sortDirection}
-                      className="font-mono"
+                      className="w-24 font-mono text-[11px]"
                       onSort={sortTasksBy}
                     />
                     <TableHead>名称</TableHead>
-                    <TableHead>描述</TableHead>
-                    <TableHead>目标</TableHead>
+                    <TableHead className="hidden min-[1700px]:table-cell">描述</TableHead>
+                    <TableHead className="hidden min-[1700px]:table-cell">目标</TableHead>
                     <SortableTaskHead
                       field="status"
                       label="状态"
@@ -1166,9 +1206,12 @@ export default function TasksPage() {
                       direction={sortDirection}
                       onSort={sortTasksBy}
                     />
-                    <TableHead className="text-center">目标进度</TableHead>
-                    <TableHead className="text-center" title="严重 / 高 / 中 / 低">
-                      漏洞 <span className="font-normal text-muted-foreground">严/高/中/低</span>
+                    <TableHead className="hidden w-20 text-center xl:table-cell">目标进度</TableHead>
+                    <TableHead className="hidden w-32 text-center xl:table-cell" title="严重 / 高 / 中 / 低">
+                      漏洞
+                    </TableHead>
+                    <TableHead className="w-24 text-center" title="运行中 Worker">
+                      Worker
                     </TableHead>
                     <TableHead className="text-center">运行中 Worker</TableHead>
                     <SortableTaskHead
@@ -1187,8 +1230,8 @@ export default function TasksPage() {
                       align="right"
                       onSort={sortTasksBy}
                     />
-                    <TableHead className="text-right">Token</TableHead>
-                    <TableHead className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))]">
+                    <TableHead className="hidden w-44 text-right min-[1700px]:table-cell" title="输入 / 缓存 / 输出（悬停单行查看精确值）">Token</TableHead>
+                    <TableHead className="sticky right-0 z-10 w-44 bg-card text-right shadow-[-1px_0_0_0_var(--border)]">
                       操作
                     </TableHead>
                   </TableRow>
@@ -1232,7 +1275,7 @@ export default function TasksPage() {
         <TaskArchivesPanel onChanged={load} />
       </TabsContent>
     </Tabs>
-    </>
+    </div>
   );
 }
 
@@ -1414,11 +1457,11 @@ const TaskRow = React.memo(function TaskRow({
       <TableCell className="font-medium">
         <div className="flex max-w-xs items-center gap-2">
           <TaskNameEditor task={task} onRename={onRename} />
-          {task.active && <StarIcon className="size-4 shrink-0 fill-amber-400 text-amber-400" />}
+          {task.active && <StarIcon className="size-4 shrink-0 fill-warning text-warning" />}
           {taskIsPinned(task) && <PinIcon className="size-4 shrink-0 text-primary" aria-label="已置顶" />}
         </div>
       </TableCell>
-      <TableCell className="max-w-40 text-muted-foreground">
+      <TableCell className="hidden max-w-40 text-muted-foreground min-[1700px]:table-cell">
         <Link
           href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
           className="block truncate rounded-sm hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -1427,7 +1470,7 @@ const TaskRow = React.memo(function TaskRow({
           {task.description}
         </Link>
       </TableCell>
-      <TableCell className="max-w-40 truncate text-muted-foreground" title={task.goal}>
+      <TableCell className="hidden max-w-40 truncate text-muted-foreground min-[1700px]:table-cell" title={task.goal}>
         {task.goal}
       </TableCell>
       <TableCell>
@@ -1440,23 +1483,32 @@ const TaskRow = React.memo(function TaskRow({
           <span className="text-muted-foreground">—</span>
         )}
       </TableCell>
-      <TableCell className="text-center text-xs tabular-nums">
+      <TableCell className="hidden px-2 text-center xl:table-cell">
         {(() => {
           const f = task.findings;
           const total = f ? f.critical + f.high + f.medium + f.low : 0;
           if (!f || total === 0) return <span className="text-muted-foreground">0</span>;
-          const seg = (n: number, cls: string) => (
-            <span className={n > 0 ? cls : "text-muted-foreground"}>{n}</span>
-          );
+          const chip = (n: number, label: string, cls: string) =>
+            n > 0 ? (
+              <span
+                className={cn(
+                  "inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-[2px] px-1 font-mono text-[9px]",
+                  cls,
+                )}
+                title={`${label} ${n}`}
+              >
+                {label}{n}
+              </span>
+            ) : null;
           return (
-            <span className="whitespace-nowrap font-medium" title="严重 / 高 / 中 / 低">
-              {seg(f.critical, "text-rose-600 dark:text-rose-400")}
-              <span className="text-muted-foreground">/</span>
-              {seg(f.high, "text-red-600 dark:text-red-400")}
-              <span className="text-muted-foreground">/</span>
-              {seg(f.medium, "text-amber-600 dark:text-amber-400")}
-              <span className="text-muted-foreground">/</span>
-              {seg(f.low, "text-slate-600 dark:text-slate-400")}
+            <span
+              className="inline-flex items-center gap-1"
+              title={`严重 ${f.critical} · 高危 ${f.high} · 中危 ${f.medium} · 低危 ${f.low}`}
+            >
+              {chip(f.critical, "严", "bg-destructive text-destructive-foreground")}
+              {chip(f.high, "高", "bg-destructive/15 text-destructive")}
+              {chip(f.medium, "中", "bg-warning/15 text-warning")}
+              {chip(f.low, "低", "bg-muted text-muted-foreground")}
             </span>
           );
         })()}
@@ -1475,7 +1527,7 @@ const TaskRow = React.memo(function TaskRow({
           // 实测（线上 2026-10-20）：planner 卡住后 6 小时零规划轮、零新意图，
           // 界面只显示「运行中 Worker 0」，完全看不出任务已经僵死。
           <span
-            className="font-medium text-amber-600 dark:text-amber-400"
+            className="font-medium text-warning"
             title={`已 ${fmtDuration(nowSec - (task.last_activity_unix ?? nowSec))} 无任何活动——planner 可能已卡住（可暂停/恢复任务触发重新规划）`}
           >
             疑似卡住
@@ -1499,7 +1551,9 @@ const TaskRow = React.memo(function TaskRow({
         })()}
       </TableCell>
       <TableCell
-        className="whitespace-nowrap text-right text-xs tabular-nums"
+        // table-fixed 下固定宽度 + nowrap 的文字会溢出到右侧 sticky 操作列（与眼睛图标重叠）。
+        // 这里保留固定列宽，但用 truncate 裁剪并以 title 提供精确值。
+        className="hidden text-right text-xs tabular-nums min-[1700px]:table-cell"
         title={
           task.tokens
             ? `输入 ${task.tokens.input_tokens} · 缓存 ${task.tokens.cache_read_tokens} · 输出 ${task.tokens.output_tokens}`
@@ -1518,7 +1572,7 @@ const TaskRow = React.memo(function TaskRow({
           "—"
         )}
       </TableCell>
-      <TableCell className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))] group-hover:bg-muted/50">
+      <TableCell className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_var(--border)] group-hover:bg-muted/50">
         <div className="flex items-center justify-end gap-0.5">
           <Button size="icon" variant="ghost" asChild aria-label="查看任务详情" title="查看任务详情">
             <Link href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}>
@@ -1577,7 +1631,7 @@ function TaskMobileCard({
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
             <TaskNameEditor task={task} onRename={onRename} />
-            {task.active && <StarIcon className="size-3.5 shrink-0 fill-amber-400 text-amber-400" />}
+            {task.active && <StarIcon className="size-3.5 shrink-0 fill-warning text-warning" />}
             {taskIsPinned(task) && <PinIcon className="size-3.5 shrink-0 text-primary" aria-label="已置顶" />}
           </div>
           <div className="mt-0.5 flex items-center gap-2 text-muted-foreground text-xs">
@@ -1606,10 +1660,10 @@ function TaskMobileCard({
           漏洞{" "}
           {findingTotal > 0 && findings ? (
             <span className="font-medium tabular-nums">
-              <span className="text-rose-600 dark:text-rose-400">{findings.critical}</span>/
-              <span className="text-red-600 dark:text-red-400">{findings.high}</span>/
-              <span className="text-amber-600 dark:text-amber-400">{findings.medium}</span>/
-              <span className="text-slate-600 dark:text-slate-400">{findings.low}</span>
+              <span className="text-destructive">{findings.critical}</span>/
+              <span className="text-destructive">{findings.high}</span>/
+              <span className="text-warning">{findings.medium}</span>/
+              <span className="text-muted-foreground">{findings.low}</span>
             </span>
           ) : (
             <span className="text-foreground">0</span>
@@ -2356,7 +2410,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                         {[...new Set(archive.warnings ?? [])].map((warning) => (
                           <p
                             key={warning}
-                            className="text-amber-700 text-xs [overflow-wrap:anywhere] dark:text-amber-400"
+                            className="text-warning text-xs [overflow-wrap:anywhere]"
                           >
                             {warning}
                           </p>

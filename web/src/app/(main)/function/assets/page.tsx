@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { PageHeader } from "@/components/page-header";
 
 import {
   BuildingIcon,
@@ -64,13 +65,13 @@ import type { Asset, Company, CompanyScopeRule } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const METHOD_COLOR: Record<string, string> = {
-  GET: "bg-emerald-100 text-emerald-700",
-  POST: "bg-blue-100 text-blue-700",
-  PUT: "bg-amber-100 text-amber-700",
-  PATCH: "bg-orange-100 text-orange-700",
-  DELETE: "bg-red-100 text-red-700",
-  HEAD: "bg-purple-100 text-purple-700",
-  OPTIONS: "bg-slate-100 text-slate-600",
+  GET: "bg-success/15 text-success",
+  POST: "bg-info/15 text-info",
+  PUT: "bg-warning/15 text-warning",
+  PATCH: "bg-primary/15 text-primary",
+  DELETE: "bg-destructive/15 text-destructive",
+  HEAD: "bg-muted text-muted-foreground",
+  OPTIONS: "bg-muted text-muted-foreground",
 };
 
 function MethodBadge({ method }: { method: string }) {
@@ -88,10 +89,10 @@ function MethodBadge({ method }: { method: string }) {
 }
 
 function statusTone(code: number) {
-  if (code >= 500) return "text-red-500";
-  if (code >= 400) return "text-amber-500";
-  if (code >= 300) return "text-blue-500";
-  if (code >= 200) return "text-emerald-500";
+  if (code >= 500) return "text-destructive";
+  if (code >= 400) return "text-warning";
+  if (code >= 300) return "text-info";
+  if (code >= 200) return "text-success";
   return "text-muted-foreground";
 }
 
@@ -322,26 +323,28 @@ export default function AssetsPage() {
   );
 
   return (
-    <div className="flex h-[calc(100vh-6rem)] min-h-0 flex-col gap-4">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h1 className="font-semibold text-xl tracking-tight">资产</h1>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="text-muted-foreground text-sm">
-            共 <span className="tabular-nums">{totalAssets}</span> 项资产
-          </span>
-          {selected.size > 0 && (
-            <Button variant="destructive" size="sm" onClick={() => openDelete(Array.from(selected) as number[])}>
-              <Trash2Icon className="size-3.5" /> 删除已选 ({selected.size})
+    <div className="flex h-[calc(100vh-10rem)] min-h-0 flex-col gap-4">
+      <PageHeader
+        eyebrow="TARGETS / ASSETS"
+        title="资产"
+        description="按企业、根域、子域、IP、应用、服务与接口组织侦察结果；资产跨任务共享，可被探索图引用。"
+        actions={
+          <>
+            <span className="text-muted-foreground text-sm">
+              共 <span className="tabular-nums">{totalAssets}</span> 项资产
+            </span>
+            {selected.size > 0 && (
+              <Button variant="destructive" size="sm" onClick={() => openDelete(Array.from(selected) as number[])}>
+                <Trash2Icon className="size-3.5" /> 删除已选 ({selected.size})
+              </Button>
+            )}
+            <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
+              <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} /> 刷新
             </Button>
-          )}
-          <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
-            <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} /> 刷新
-          </Button>
-          <CompanyDialog onSaved={refresh} />
-        </div>
-      </div>
+            <CompanyDialog onSaved={refresh} />
+          </>
+        }
+      />
 
       <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col gap-4">
         <div className="overflow-x-auto overflow-y-hidden">
@@ -636,7 +639,7 @@ export default function AssetsPage() {
                     href={a.url}
                     target="_blank"
                     rel="noreferrer"
-                    className="text-blue-600 hover:underline dark:text-blue-400"
+                    className="text-info hover:underline"
                   >
                     {a.domain || a.url}
                   </a>

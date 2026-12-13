@@ -564,6 +564,7 @@ export default function SystemSettingsPage() {
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <PageHeader
+        eyebrow="SYSTEM / SETTINGS"
         title="系统配置"
         description="全局运行时开关：更新、执行并发、自主推进边界、网络与流量、模型上下文与维护。任务级覆盖在任务详情中设置。"
       />
@@ -964,7 +965,7 @@ export default function SystemSettingsPage() {
               <div className="flex flex-col gap-2">
                 <Label htmlFor="brave-key" className="font-normal text-muted-foreground text-sm">
                   Brave Search API Key
-                  {braveKeySet && <span className="ml-2 text-emerald-500 text-xs">已配置</span>}
+                  {braveKeySet && <span className="ml-2 text-success text-xs">已配置</span>}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input
@@ -985,7 +986,7 @@ export default function SystemSettingsPage() {
                   </Button>
                 </div>
                 {braveNeedsKey && (
-                  <p className="text-amber-500 text-xs">
+                  <p className="text-warning text-xs">
                     已选择 Brave 但尚未配置 Key —— 在保存 Key 之前，搜索工具不会启用。
                   </p>
                 )}
@@ -999,7 +1000,7 @@ export default function SystemSettingsPage() {
               <div className="flex flex-col gap-2">
                 <Label htmlFor="tavily-key" className="font-normal text-muted-foreground text-sm">
                   Tavily Search API Key
-                  {tavilyKeySet && <span className="ml-2 text-emerald-500 text-xs">已配置</span>}
+                  {tavilyKeySet && <span className="ml-2 text-success text-xs">已配置</span>}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input

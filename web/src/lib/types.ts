@@ -21,6 +21,8 @@ export interface Task {
   last_activity_unix?: number; // unix seconds of the last activity (0/undef if none)
   paused?: boolean;
   autopilot?: boolean;
+  // created_only=true 表示「仅创建」：暂停态落库但从未运行过（v0.4.136 重跑语义）。
+  created_only?: boolean;
   queued?: boolean;
   active?: boolean;
   in_flight?: number;
@@ -2863,6 +2865,34 @@ export interface AdminHardening {
   /** 前缀是否已在运行期生效（关闭时为 false）。 */
   prefix_effective?: boolean;
 }
+
+
+export interface StatusBar {
+  available: boolean;
+  cpu_percent: number;
+  mem_used: number; // bytes
+  mem_total: number; // bytes
+  disk_used_percent: number;
+  uptime_seconds: number;
+  sampled_at: string;
+}
+
+export interface EgressStatus {
+  capture: boolean;
+  strict: boolean;
+  source: "recording" | "pool" | "global" | "strict-block" | "recording-unavailable" | "direct";
+  proxy?: string;
+  ready: boolean;
+  blocked: boolean;
+  reason?: string;
+  ca_ready: boolean;
+  pool_available: number;
+  /** 目标请求实际会直连（未命中录制/池/全局，且未被 strict 阻断）。 */
+  direct?: boolean;
+  /** 已配置池或全局/上游代理，但本次仍会直连——静默泄漏信号。 */
+  leaking?: boolean;
+}
+
 
 export interface TLSSettings {
   mode: TLSMode;

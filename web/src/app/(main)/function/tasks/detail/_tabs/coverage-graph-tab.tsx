@@ -37,13 +37,13 @@ type Kind = CoverageGraphNode["kind"];
 type KindMeta = { label: string; icon: LucideIcon; iconBg: string; hex: string; size: number };
 
 const kindMeta: Record<Kind, KindMeta> = {
-  company: { label: "公司", icon: Building2, iconBg: "bg-slate-500", hex: "#64748b", size: 46 },
-  root_domain: { label: "根域名", icon: Globe, iconBg: "bg-indigo-500", hex: "#6366f1", size: 38 },
-  subdomain: { label: "子域名", icon: Waypoints, iconBg: "bg-blue-500", hex: "#3b82f6", size: 30 },
-  ip: { label: "IP", icon: Server, iconBg: "bg-cyan-600", hex: "#0891b2", size: 28 },
-  service: { label: "服务", icon: Radio, iconBg: "bg-amber-500", hex: "#f59e0b", size: 26 },
-  app: { label: "App", icon: AppWindow, iconBg: "bg-fuchsia-500", hex: "#d946ef", size: 26 },
-  endpoint: { label: "端点", icon: Link2, iconBg: "bg-rose-500", hex: "#f43f5e", size: 20 },
+  company: { label: "公司", icon: Building2, iconBg: "bg-muted-foreground", hex: "#64748b", size: 46 },
+  root_domain: { label: "根域名", icon: Globe, iconBg: "bg-primary", hex: "#6366f1", size: 38 },
+  subdomain: { label: "子域名", icon: Waypoints, iconBg: "bg-info", hex: "#3b82f6", size: 30 },
+  ip: { label: "IP", icon: Server, iconBg: "bg-info", hex: "#0891b2", size: 28 },
+  service: { label: "服务", icon: Radio, iconBg: "bg-warning", hex: "#f59e0b", size: 26 },
+  app: { label: "App", icon: AppWindow, iconBg: "bg-primary", hex: "#d946ef", size: 26 },
+  endpoint: { label: "端点", icon: Link2, iconBg: "bg-destructive", hex: "#f43f5e", size: 20 },
 };
 
 // G6 节点图标用平台一致的 lucide 图标：把 lucide 的 SVG 路径（v1.22）渲染成白色描边的
@@ -241,16 +241,19 @@ function toG6Nodes(renderNodes: RenderNode[]): G6NodeDatum[] {
 const nd = (d: unknown) => d as G6NodeDatum;
 
 // 已测=实色高亮；范围内未测=灰；范围外/折叠=更淡的灰 + 虚线描边。
+// 深色下折叠/未测的浅灰会变成刺眼白块，这里按当前主题给一组深色替代。
 function nodeFill(d: G6NodeDatum): string {
-  if (d.fold) return "#f1f5f9";
-  if (!d.inScope) return "#e2e8f0";
+  const dark = typeof document !== "undefined" && document.documentElement.classList.contains("dark");
+  if (d.fold) return dark ? "#1b242b" : "#64748b";
+  if (!d.inScope) return dark ? "#141b20" : "#94a3b8";
   if (d.tested) return kindMeta[d.kind].hex;
-  return "#94a3b8";
+  return dark ? "#475569" : "#94a3b8";
 }
 function nodeStroke(d: G6NodeDatum): string {
-  if (d.fold || !d.inScope) return "#94a3b8";
-  if (d.tested) return "#0f766e";
-  return "#64748b";
+  const dark = typeof document !== "undefined" && document.documentElement.classList.contains("dark");
+  if (d.fold || !d.inScope) return dark ? "#475569" : "#94a3b8";
+  if (d.tested) return dark ? "#4f9c74" : "#0f766e";
+  return dark ? "#94a3b8" : "#64748b";
 }
 
 // ---------------------------------------------------------------------------
@@ -332,7 +335,7 @@ function AssetSheet({
             <SheetHeader className="border-b p-4">
               <div className="flex items-center gap-2.5 pr-8">
                 <span className={cn("flex size-8 shrink-0 items-center justify-center rounded-lg shadow-sm", meta.iconBg)}>
-                  <Icon className="size-4 text-white" />
+                  <Icon className="size-4 text-primary-foreground" />
                 </span>
                 <div className="min-w-0">
                   <SheetTitle className="leading-tight">{meta.label}</SheetTitle>
@@ -350,12 +353,12 @@ function AssetSheet({
                   <DetailRow label="测试状态">
                     {node.in_scope ? (
                       node.tested ? (
-                        <span className="text-emerald-600 dark:text-emerald-400">已测试</span>
+                        <span className="text-success">已测试</span>
                       ) : (
-                        <span className="text-neutral-500">未测试</span>
+                        <span className="text-muted-foreground">未测试</span>
                       )
                     ) : (
-                      <span className="text-neutral-400">范围外（连接节点）</span>
+                      <span className="text-muted-foreground">范围外（连接节点）</span>
                     )}
                   </DetailRow>
                   <DetailRow label="域名">{node.domain}</DetailRow>
@@ -430,15 +433,15 @@ function FoldSheet({
                     <span
                       className={cn(
                         "flex size-5 shrink-0 items-center justify-center rounded",
-                        n.tested ? meta.iconBg : "bg-neutral-400 dark:bg-neutral-600",
+                        n.tested ? meta.iconBg : "bg-muted-foreground",
                       )}
                     >
-                      <Icon className="size-3 text-white" />
+                      <Icon className="size-3 text-primary-foreground" />
                     </span>
                     <span className="min-w-0 flex-1 truncate font-mono text-xs" title={n.label}>
                       {n.label}
                     </span>
-                    {n.tested && <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" />}
+                    {n.tested && <span className="size-1.5 shrink-0 rounded-full bg-success" />}
                   </button>
                 ))}
               </div>
@@ -646,18 +649,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
 
   return (
     <div className="relative h-full w-full">
-      <div ref={containerRef} className="h-full w-full" />
-
-      {engineError && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center">
-          <p className="text-muted-foreground text-sm">
-            关系图引擎加载失败（可能是页面已过期）：{engineError}
-          </p>
-          <Button variant="outline" size="sm" onClick={() => window.location.reload()}>
-            重新加载页面
-          </Button>
-        </div>
-      )}
+      <div ref={containerRef} className="h-full w-full bg-muted/40" />
 
       {/* 图例 + 统计 + 刷新（叠加层） */}
       <div className="pointer-events-auto absolute top-3 left-3 flex max-w-[340px] flex-col gap-2.5 rounded-lg border bg-card/95 p-3 text-xs shadow-sm backdrop-blur">
@@ -669,7 +661,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
                 <>
                   {" "}
                   · 已测{" "}
-                  <span className="font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">{tested}</span>
+                  <span className="font-semibold text-success tabular-nums">{tested}</span>
                 </>
               )}
             </span>
@@ -687,7 +679,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
             return (
               <span key={k} className="inline-flex items-center gap-1.5 text-foreground">
                 <span className={cn("flex size-4 items-center justify-center rounded", m.iconBg)}>
-                  <Icon className="size-2.5 text-white" />
+                  <Icon className="size-2.5 text-primary-foreground" />
                 </span>
                 {m.label}
               </span>
@@ -698,15 +690,15 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
           {coverageEnabled && (
             <>
               <span className="inline-flex items-center gap-1.5">
-                <span className="size-3 rounded-full bg-emerald-500" /> 已测（高亮）
+                <span className="size-3 rounded-full bg-info" /> 已测（彩色 = 按类型；绿色描边）
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <span className="size-3 rounded-full bg-neutral-400" /> 未测
+                <span className="size-3 rounded-full bg-muted-foreground" /> 未测
               </span>
             </>
           )}
           <span className="inline-flex items-center gap-1.5">
-            <span className="size-3 rounded-full border border-neutral-400 border-dashed bg-neutral-200" /> 范围外
+            <span className="size-3 rounded-full border border-border border-dashed bg-muted" /> 范围外
           </span>
         </div>
         <p className="border-border/60 border-t pt-2 text-muted-foreground/80 leading-relaxed">

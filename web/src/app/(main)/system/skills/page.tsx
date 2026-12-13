@@ -607,7 +607,7 @@ export default function SkillsPage() {
         style={{ paddingLeft: indent }}
       >
         {creating?.kind === "dir"
-          ? <FolderIcon className="size-3.5 shrink-0 text-amber-500" />
+          ? <FolderIcon className="size-3.5 shrink-0 text-warning" />
           : <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
         }
         <Input
@@ -642,12 +642,20 @@ export default function SkillsPage() {
               style={{ paddingLeft: baseIndent }}
               onClick={() => toggleExpanded(key)}
             >
-              <ChevronRightIcon className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
-              {open
-                ? <FolderOpenIcon className="size-3.5 shrink-0 text-amber-500" />
-                : <FolderIcon className="size-3.5 shrink-0 text-amber-500" />
-              }
-              <span className="min-w-0 flex-1 truncate" title={node.path}>{node.name}</span>
+              <button
+                type="button"
+                onClick={() => toggleExpanded(key)}
+                aria-expanded={open}
+                title={node.path}
+                className="flex min-w-0 flex-1 items-center gap-1 rounded text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                <ChevronRightIcon className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
+                {open
+                  ? <FolderOpenIcon className="size-3.5 shrink-0 text-warning" />
+                  : <FolderIcon className="size-3.5 shrink-0 text-warning" />
+                }
+                <span className="min-w-0 flex-1 truncate">{node.name}</span>
+              </button>
               {/* Absolute so a long name can never push the actions out of view */}
               <span className="absolute inset-y-0 right-1 hidden items-center gap-0.5 rounded bg-muted pl-1 group-hover:flex">
                 <Button size="icon" variant="ghost" className="size-5" title="新建文件"
@@ -720,7 +728,7 @@ export default function SkillsPage() {
           <Popover>
             <PopoverTrigger asChild>
               <Button size="sm" variant="outline" className="ml-auto">
-                <AlertTriangleIcon className="size-3.5 text-amber-500" />
+                <AlertTriangleIcon className="size-3.5 text-warning" />
                 {missing.length} 个未命中调用
               </Button>
             </PopoverTrigger>
@@ -791,8 +799,8 @@ export default function SkillsPage() {
                     >
                       <ChevronRightIcon className={cn("size-3.5 shrink-0 transition-transform", isOpen && "rotate-90")} />
                       {isOpen
-                        ? <FolderOpenIcon className="size-3.5 shrink-0 text-blue-500" />
-                        : <FolderIcon className="size-3.5 shrink-0 text-blue-500" />
+                        ? <FolderOpenIcon className="size-3.5 shrink-0 text-info" />
+                        : <FolderIcon className="size-3.5 shrink-0 text-info" />
                       }
                       <span className="min-w-0 flex-1 truncate font-semibold" title={s.name}>{s.name}</span>
                       {s.calls > 0 && (

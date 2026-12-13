@@ -105,7 +105,7 @@ function delayBadge(info?: DelayInfo) {
     );
   }
   const cls =
-    info.ms < 150 ? "bg-emerald-600" : info.ms < 400 ? "bg-amber-500" : "bg-orange-600";
+    info.ms < 150 ? "bg-success" : info.ms < 400 ? "bg-warning" : "bg-primary";
   return <Badge className={cls + " tabular-nums"}>{info.ms} ms</Badge>;
 }
 

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { taskStatusView, taskStatusLabel } from "@/lib/status";
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -32,7 +33,6 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -63,6 +63,17 @@ const TABS = [
   { value: "intercept", label: "拦截审批" },
   { value: "report", label: "报告" },
 ];
+
+// 10 个平铺 Tab 对首次使用者是认知负担；收敛成 3 个一级组，二级仍保留原 Tab。
+const TAB_GROUPS: { key: string; label: string; tabs: string[] }[] = [
+  { key: "ops", label: "作战台", tabs: ["sessions", "access", "broadcast"] },
+  { key: "situation", label: "态势", tabs: ["overview", "graph", "coverage", "capabilities", "assets"] },
+  { key: "output", label: "产出", tabs: ["findings", "retests", "report"] },
+];
+
+function groupForTab(tab: string): string {
+  return TAB_GROUPS.find((g) => g.tabs.includes(tab))?.key ?? "ops";
+}
 
 function taskProfileIDs(task: Task): string[] {
   if (task.llm_profile_ids && task.llm_profile_ids.length > 0) {
@@ -211,6 +222,15 @@ function TaskDetailInner() {
   const [paused, setPaused] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
   const [tab, setTab] = React.useState(searchParams.get("tab") || "sessions");
+  const activeGroup = groupForTab(tab);
+  const changeTab = (next: string) => {
+    setTab(next);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.set("tab", next);
+      window.history.replaceState({}, "", url);
+    }
+  };
   const [interceptPendingCount, setInterceptPendingCount] = React.useState(0);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [archiving, setArchiving] = React.useState(false);
@@ -421,26 +441,30 @@ function TaskDetailInner() {
   return (
     <Tabs value={tab} onValueChange={setTab} className="flex flex-1 flex-col gap-0">
       {/* Top fixed area */}
-      <header className="sticky top-0 z-10 flex flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6">
-        <div className="flex items-center gap-2">
-          <SidebarTrigger className="-ml-1" />
-          <Button asChild variant="ghost" size="icon" className="size-7">
-            <Link href="/function/tasks">
-              <ArrowLeftIcon />
-            </Link>
-          </Button>
-          <h1 className="min-w-0 flex-1 truncate font-semibold text-sm" title={task.name || task.description}>
-            {task.name || task.description}
-          </h1>
-          <code className="hidden rounded bg-muted px-1.5 py-0.5 font-mono text-muted-foreground text-xs sm:inline">
-            {task.id}
-          </code>
+      <header className="sticky top-(--statusbar-h) z-10 flex flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6">
+        <div className="c-detail-toolbar flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 basis-full items-center gap-2 sm:flex-1 sm:basis-auto">
+            <Button asChild variant="ghost" size="icon" className="size-7">
+              <Link href="/function/tasks">
+                <ArrowLeftIcon />
+              </Link>
+            </Button>
+            <h1 className="min-w-0 flex-1 truncate font-semibold text-sm" title={task.name || task.description}>
+              {task.name || task.description}
+            </h1>
+            <code className="hidden rounded bg-muted px-1.5 py-0.5 font-mono text-muted-foreground text-xs sm:inline">
+              {task.id}
+            </code>
+            <span className="inline-flex shrink-0 items-center gap-1">
+              <StatusBadge domain="task" value={taskStatusView(task)} dot />
+              {!terminal && !paused && engineMode === "stalled" && (
+                <StatusBadge domain="engine" value="stalled" dot />
+              )}
+            </span>
+          </div>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
           <span className="hidden sm:inline-flex">
             <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
-          </span>
-          <span className="hidden sm:inline-flex">
-            <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
           </span>
           <span className="hidden sm:inline-flex">{canArchive ? (
             <AlertDialog>
@@ -526,17 +550,30 @@ function TaskDetailInner() {
             </AlertDialog>
           )}
         </div>
-        {/* 手机端第二行：状态/模型/归档（桌面在首行） */}
+        {/* 手机端第二行：引擎/模型/归档（任务状态已在标题行） */}
         <div className="flex flex-wrap items-center gap-2 sm:hidden">
-          <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
+          {!terminal && !paused && engineMode === "stalled" && <StatusBadge domain="engine" value="stalled" dot />}
           <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
           <span className="inline-flex">{archiveTrigger}</span>
         </div>
         <p className="line-clamp-2 text-muted-foreground text-xs sm:truncate">{task.goal}</p>
-        {/* Tabs */}
-        <div className="no-scrollbar min-w-0 overflow-x-auto max-sm:[mask-image:linear-gradient(to_right,#000_88%,transparent)]">
-          <TabsList variant="default" className="min-w-max">
-            {TABS.map((t) => (
+        {/* 一级分组：作战台 / 态势 / 产出；二级保留原 10 个 Tab */}
+        <div className="flex flex-wrap items-center gap-1">
+          {TAB_GROUPS.map((g) => (
+            <Button
+              key={g.key}
+              size="sm"
+              variant={activeGroup === g.key ? "secondary" : "ghost"}
+              className="h-7 px-2.5 text-xs"
+              onClick={() => changeTab(g.tabs[0])}
+            >
+              {g.label}
+            </Button>
+          ))}
+        </div>
+        <div className="min-w-0">
+          <TabsList variant="default" className="flex-wrap">
+            {TABS.filter((t) => TAB_GROUPS.find((g) => g.key === activeGroup)?.tabs.includes(t.value)).map((t) => (
               <TabsTrigger key={t.value} value={t.value}>
                 {t.label}
                 {t.value === "intercept" && interceptPendingCount > 0 && (

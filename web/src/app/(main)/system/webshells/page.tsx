@@ -304,7 +304,7 @@ export default function WebShellsPage() {
                   </TableCell>
                   <TableCell className="hidden text-xs lg:table-cell">
                     {r.last_checked_at ? (
-                      <span className={r.last_status && r.last_status >= 200 && r.last_status < 400 && !r.last_error ? "text-emerald-600" : "text-destructive"} title={r.last_error || ""}>
+                      <span className={r.last_status && r.last_status >= 200 && r.last_status < 400 && !r.last_error ? "text-success" : "text-destructive"} title={r.last_error || ""}>
                         {r.last_status && r.last_status >= 200 && r.last_status < 400 && !r.last_error ? "存活" : "失联"}
                         <span className="ml-1 font-mono text-[10px]">{r.last_status || ""}</span>
                       </span>

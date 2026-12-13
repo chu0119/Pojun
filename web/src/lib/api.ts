@@ -166,6 +166,8 @@ import type {
   UpdateCheck,
   AdminHardening,
   MFAStatus,
+  StatusBar,
+  EgressStatus,
   UpdateProxyTestResult,
   TLSACMEConfig,
   TLSCertInfo,
@@ -429,7 +431,10 @@ export const api = {
       payload,
     ),
   // 侧栏态势（S2）：低频轮询计数。
-  sidebarStatus: () => get<{ tasks_running: number; c2_online: number; proxy_usable: number }>("/sidebar-status"),
+  sidebarStatus: () => get<{ tasks_running: number; c2_online: number; proxy_usable: number }>("/sidebar-status"),  statusBar: () => get<StatusBar>("/system/statusbar"),
+  egressStatus: () => get<EgressStatus>(`/egress/status`),
+
+
   // 规划纠偏（S2）：任务绑定会话（幂等复用同一条线程）+ 当前计划快照。
   getTaskPlanReview: (taskId: string) => get<PlanReviewState>(`/tasks/${encodeURIComponent(taskId)}/plan-review`),
   startTaskPlanReview: (taskId: string) => post<PlanReviewState>(`/tasks/${encodeURIComponent(taskId)}/plan-review`, {}),

@@ -183,7 +183,7 @@ function statusBadge(status: string) {
   switch (status) {
     case "approved":
       return (
-        <Badge variant="outline" className="border-emerald-500/40 text-emerald-600">
+        <Badge variant="outline" className="border-success/40 text-success">
           已采纳
         </Badge>
       );
@@ -195,7 +195,7 @@ function statusBadge(status: string) {
       );
     default:
       return (
-        <Badge variant="outline" className="border-amber-500/40 text-amber-600">
+        <Badge variant="outline" className="border-warning/40 text-warning">
           草稿
         </Badge>
       );
@@ -379,20 +379,23 @@ export default function KnowledgePage() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <div className="mb-1 font-mono text-[10px] text-muted-foreground uppercase tracking-[0.14em]">SYSTEM / KNOWLEDGE</div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <BookOpenIcon className="h-5 w-5 text-muted-foreground" />
           <h1 className="font-semibold text-xl tracking-tight">知识库</h1>
           <Badge variant="secondary">{total}</Badge>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {statChip("已采纳", "approved", "text-emerald-600")}
-          {statChip("草稿", "draft", "text-amber-600")}
+        <div className="flex items-center gap-2">
+          {statChip("已采纳", "approved", "text-success")}
+          {statChip("草稿", "draft", "text-warning")}
           {statChip("已弃用", "deprecated", "text-muted-foreground")}
           <Button size="sm" onClick={openCreate}>
             <PlusIcon className="size-4" />
             新建
           </Button>
+        </div>
         </div>
       </div>
 

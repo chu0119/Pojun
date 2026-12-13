@@ -238,7 +238,8 @@ export default function AgentsPage() {
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h1 className="font-semibold text-xl tracking-tight">Agent</h1>
+          <div className="mb-1 font-mono text-[10px] text-muted-foreground uppercase tracking-[0.14em]">SYSTEM / AGENTS</div>
+          <h1 className="font-semibold text-xl tracking-tight">Agents</h1>
           <p className="text-muted-foreground text-sm">
             内置 Agent 的提示词/配置，以及自定义会话 Agent 的创建与管理
           </p>

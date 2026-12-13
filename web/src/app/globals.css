@@ -2,10 +2,10 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
-/* Theme preset styles: these override CSS variables based on the selected data-theme-preset */
-@import "../styles/presets/brutalist.css";
-@import "../styles/presets/soft-pop.css";
-@import "../styles/presets/tangerine.css";
+/* v0.13：锁定单一品牌主题（A 战情指挥台），不再加载 8 套 preset。 */
+
+/* v0.13 console shell（A · 战情指挥台） */
+@import "../styles/console.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -32,9 +32,16 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --color-chart-3: var(--chart-3);
@@ -53,78 +60,101 @@
 }
 
 /* Default theme styles (used when no data-theme-preset is set or when 'default' is selected).
-These serve as the fallback; there is no separate default.css file. */
+These serve as the fallback; there is no separate default.css file.
+
+v0.13 · 品牌锁定「战情指挥台 / Operations Deck」：
+石墨底 + 信号橙，light 为暖纸白；语义变量名保持不变，逐页换皮不动业务。
+*/
 :root {
-  --radius: 0.625rem;
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --radius: 0.3125rem;
+  /* 顶部状态栏高度（StatusBar 与页面级 sticky 头部共用，改一处全生效） */
+  --statusbar-h: 2rem;
+  /* 控制台外壳尺寸（rail / 命令栏） */
+  --console-rail: 4.375rem;
+  --console-topbar: 3rem;
+  --card: #faf8f2;
+  --card-foreground: #171b1d;
+  --popover: #faf8f2;
+  --popover-foreground: #171b1d;
+  --primary: #844d14;
+  --primary-foreground: #fff8ee;
+  --secondary: #ece9e1;
+  --secondary-foreground: #24282a;
+  --muted: #e9e6de;
+  --muted-foreground: #5b605c;
+  --accent: #ece9e1;
+  --accent-foreground: #24282a;
+  --destructive: #9c392c;
+  --destructive-foreground: #fff6f4;
+  --success: #2f6346;
+  --success-foreground: #f6fbf7;
+  --warning: #755311;
+  --warning-foreground: #fffaf0;
+  --info: #385f72;
+  --info-foreground: #f4fbfd;
+  --border: #d9d5cb;
+  --input: #cfcac0;
+  --ring: #844d14;
+  --chart-1: #2f6346;
+  --chart-2: #385f72;
+  --chart-3: #755311;
+  --chart-4: #9c392c;
+  --chart-5: #6b6f69;
+  --sidebar: #e9e6de;
+  --sidebar-foreground: #171b1d;
+  --sidebar-primary: #844d14;
+  --sidebar-primary-foreground: #fff8ee;
+  --sidebar-accent: #e1ddd4;
+  --sidebar-accent-foreground: #24282a;
+  --sidebar-border: #d9d5cb;
+  --sidebar-ring: #844d14;
 
   /* fonts */
   --font-sans: var(--font-geist);
   --font-mono: var(--font-geist-mono);
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
+  --background: #f0eee8;
+  --foreground: #171b1d;
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+  --background: #0a0d0f;
+  --foreground: #e9e5da;
+  --card: #11161a;
+  --card-foreground: #e9e5da;
+  --popover: #11161a;
+  --popover-foreground: #e9e5da;
+  --primary: #e0a03a;
+  --primary-foreground: #1a1206;
+  --secondary: #171d22;
+  --secondary-foreground: #e9e5da;
+  --muted: #171d22;
+  --muted-foreground: #a7a49a;
+  --accent: #171d22;
+  --accent-foreground: #e9e5da;
+  --destructive: #d86753;
+  --destructive-foreground: #1a0d0a;
+  --success: #72a98a;
+  --success-foreground: #08120c;
+  --warning: #d9a441;
+  --warning-foreground: #1c1305;
+  --info: #7fa8bd;
+  --info-foreground: #07131a;
+  --border: rgba(233, 229, 218, 0.1);
+  --input: rgba(233, 229, 218, 0.16);
+  --ring: #e0a03a;
+  --chart-1: #72a98a;
+  --chart-2: #7fa8bd;
+  --chart-3: #d9a441;
+  --chart-4: #d86753;
+  --chart-5: #828680;
+  --sidebar: #0d1114;
+  --sidebar-foreground: #e9e5da;
+  --sidebar-primary: #e0a03a;
+  --sidebar-primary-foreground: #1a1206;
+  --sidebar-accent: rgba(233, 229, 218, 0.05);
+  --sidebar-accent-foreground: #e9e5da;
+  --sidebar-border: rgba(233, 229, 218, 0.1);
+  --sidebar-ring: #e0a03a;
 }
 
 @layer base {
@@ -280,5 +310,54 @@ html {
   [data-print-root] [data-print-paper] * {
     print-color-adjust: exact;
     -webkit-print-color-adjust: exact;
+  }
+}
+
+/* ── 界面偏好：缩放 / 圆角 / 动效（旧偏好兼容；theme-boot 已固定为品牌值） ── */
+:root[data-ui-scale="90"] {
+  font-size: 90%;
+}
+:root[data-ui-scale="100"] {
+  font-size: 100%;
+}
+:root[data-ui-scale="110"] {
+  font-size: 110%;
+}
+:root[data-ui-scale="120"] {
+  font-size: 120%;
+}
+
+/* auto = 跟随主题预设自带的 --radius；显式选择时覆盖。 */
+:root[data-radius="sharp"] {
+  --radius: 0rem;
+}
+:root[data-radius="small"] {
+  --radius: 0.375rem;
+}
+:root[data-radius="medium"] {
+  --radius: 0.625rem;
+}
+:root[data-radius="large"] {
+  --radius: 0.875rem;
+}
+
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* 「跟随系统」也要真正跟随 prefers-reduced-motion；reduced 是显式强制减弱。 */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-motion="auto"] *,
+  :root[data-motion="auto"] *::before,
+  :root[data-motion="auto"] *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

@@ -976,6 +976,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/sessions/revoke-current", s.sessionRevokeCurrent)
 
 	mux.HandleFunc("GET /api/health", s.health)
+	// 顶部状态栏（v0.4.136）：CPU/内存/磁盘/运行时长，JWT 鉴权（默认全局鉴权）。
+	mux.HandleFunc("GET /api/system/statusbar", s.systemStatusBar)
+	// 只读出口状态（v0.4.136）：前端常驻横幅轮询；Peek 语义，不推进轮换。
+	mux.HandleFunc("GET /api/egress/status", s.egressStatusPublic)
 	mux.HandleFunc("GET /api/stats", s.stats)
 	mux.HandleFunc("GET /api/logs", s.getLogs)
 	mux.HandleFunc("GET /api/logs/history", s.getLogsHistory)

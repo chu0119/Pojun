@@ -11,14 +11,15 @@ import {
   ClockIcon,
   NetworkIcon,
   ShieldCheckIcon,
-  TargetIcon,
   ZapIcon,
 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 
+import { StatHero } from "@/components/stat-hero";
 import { StatusBadge } from "@/components/status-badge";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { Progress } from "@/components/ui/progress";
 import { api } from "@/lib/api";
@@ -45,9 +46,9 @@ import { cn } from "@/lib/utils";
 // ── chart constants ───────────────────────────────────────────────────────────
 
 const dailyTrendConfig = {
-  input: { label: "输入", color: "hsl(217 91% 60%)" },
-  output: { label: "输出", color: "hsl(263 70% 60%)" },
-  cacheRead: { label: "缓存读", color: "hsl(160 60% 45%)" },
+  input: { label: "输入(未命中)", color: "var(--chart-2)" },
+  output: { label: "输出", color: "var(--chart-3)" },
+  cacheRead: { label: "缓存读", color: "var(--chart-1)" },
 } satisfies ChartConfig;
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -80,33 +81,29 @@ const ASSET_TYPE_LABELS: Record<string, string> = {
 };
 
 const ASSET_COLORS: Record<string, string> = {
-  root_domain: "bg-blue-500",
-  ip: "bg-indigo-400",
-  subdomain: "bg-violet-500",
-  app: "bg-orange-400",
-  service: "bg-cyan-500",
-  endpoint: "bg-emerald-500",
+  root_domain: "bg-info",
+  ip: "bg-info",
+  subdomain: "bg-primary",
+  app: "bg-primary",
+  service: "bg-info",
+  endpoint: "bg-success",
 };
 
 function statusColor(code: number): string {
-  if (code < 300) return "text-emerald-500";
-  if (code < 400) return "text-blue-400";
-  if (code < 500) return "text-amber-400";
-  return "text-red-400";
+  if (code < 300) return "text-success";
+  if (code < 400) return "text-info";
+  if (code < 500) return "text-warning";
+  return "text-destructive";
 }
 
 function statusBg(code: number): string {
-  if (code < 300) return "bg-emerald-500";
-  if (code < 400) return "bg-blue-400";
-  if (code < 500) return "bg-amber-400";
-  return "bg-red-400";
+  if (code < 300) return "bg-success";
+  if (code < 400) return "bg-info";
+  if (code < 500) return "bg-warning";
+  return "bg-destructive";
 }
 
 // ── sub-components ────────────────────────────────────────────────────────────
-
-function LiveDot({ className }: { className?: string }) {
-  return <span className={cn("inline-block size-1.5 shrink-0 animate-pulse rounded-full bg-blue-400", className)} />;
-}
 
 function SectionTitle({
   icon: Icon,
@@ -146,6 +143,8 @@ export default function DashboardPage() {
   const [usageStats, setUsageStats] = React.useState<UsageStats | null>(null);
   const [assetCounts, setAssetCounts] = React.useState<Record<string, number>>({});
   const [traffic, setTraffic] = React.useState<TrafficExchange[]>([]);
+  const [trafficCount, setTrafficCount] = React.useState(0);
+  const [partialError, setPartialError] = React.useState(false);
   const [_agents, setAgents] = React.useState<Agent[]>([]);
   const [_mcpServers, setMcpServers] = React.useState<MCPServer[]>([]);
   const [_skills, setSkills] = React.useState<SkillItem[]>([]);
@@ -241,6 +240,7 @@ export default function DashboardPage() {
         ]);
         if (!alive) return;
         setTraffic(traf.exchanges ?? []);
+        setTrafficCount(traf.total ?? traf.exchanges?.length ?? 0);
         setAssetCounts(counts ?? {});
         setAgents(agentList);
         setMcpServers(mcpList);
@@ -248,8 +248,10 @@ export default function DashboardPage() {
         setTools(toolList);
         setLLMProfiles(profileList);
         setUsageStats(usage);
+        setPartialError(false);
       } catch {
-        /* transient errors */
+        // 任一数据源失败都不该整页白屏：标记部分失败，横幅提示后继续渲染。
+        setPartialError(true);
       }
     };
     void load();
@@ -267,16 +269,6 @@ export default function DashboardPage() {
     for (const t of tasks) m[t.status] = (m[t.status] ?? 0) + 1;
     return m;
   }, [tasks]);
-
-  const findingsBySev = React.useMemo(
-    () => ({
-      critical: findingStatsData?.critical ?? 0,
-      high: findingStatsData?.high ?? 0,
-      medium: findingStatsData?.medium ?? 0,
-      low: findingStatsData?.low ?? 0,
-    }),
-    [findingStatsData],
-  );
 
   const sortedTasks = React.useMemo(
     () =>
@@ -486,15 +478,15 @@ export default function DashboardPage() {
   }
 
   function _workerColor(w: string): string {
-    if (w === "planner") return "text-violet-400";
-    if (w === "mainagent") return "text-cyan-400";
-    return "text-blue-400";
+    if (w === "planner") return "text-primary";
+    if (w === "mainagent") return "text-info";
+    return "text-info";
   }
 
   function workerBg(w: string): string {
-    if (w === "planner") return "bg-violet-500/10 text-violet-400 border-violet-500/20";
-    if (w === "mainagent") return "bg-cyan-500/10 text-cyan-400 border-cyan-500/20";
-    return "bg-blue-500/10 text-blue-400 border-blue-500/20";
+    if (w === "planner") return "bg-primary/10 text-primary border-primary/20";
+    if (w === "mainagent") return "bg-info/10 text-info border-info/20";
+    return "bg-info/10 text-info border-info/20";
   }
 
   // ── render ────────────────────────────────────────────────────────────────
@@ -502,97 +494,58 @@ export default function DashboardPage() {
   return (
     <div className="flex flex-1 flex-col gap-4 pb-6">
       {/* ── Header ── */}
-      <div>
-        <div>
-          <h1 className="font-semibold text-lg tracking-tight">总览</h1>
-          <p className="text-muted-foreground text-xs">系统全局状态 · 实时刷新</p>
-        </div>
+      <StatHero
+        eyebrow="SITUATION / LIVE"
+        title="作战态势"
+        description="授权范围内的实时推进面：先看需要处置的漏洞与卡住的任务，再看资产、流量与 Worker 产出。"
+        stats={[
+          {
+            label: "待处置漏洞",
+            value: findingStatsData?.pending ?? 0,
+            hint: `严重 ${findingStatsData?.critical ?? 0} · 高危 ${findingStatsData?.high ?? 0}`,
+          },
+          { label: "运行任务", value: tasksByStatus.running ?? 0, hint: "探索中（含排队等待）" },
+          { label: "资产", value: totalAssets },
+          { label: "流量交换", value: trafficCount },
+        ]}
+      />
+
+      {/* 行动中心：首屏先回答“我现在该处理什么”，而不是先看趋势图。 */}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Link href="/function/findings" className="block">
+          <Card className="flex-row items-center justify-between gap-4 border-l-2 border-l-destructive/70 px-4 py-3 transition hover:border-destructive/50">
+            <div className="flex items-center gap-2 text-xs">
+              <BugIcon className="size-3.5 text-destructive" /> 待处置发现
+            </div>
+            <div className="flex items-baseline gap-2">
+              <span className="font-mono font-semibold text-lg tabular-nums">{findingStatsData?.pending ?? 0}</span>
+              <span className="text-[10px] text-muted-foreground">
+                严重 {findingStatsData?.critical ?? 0} · 高危 {findingStatsData?.high ?? 0}
+              </span>
+            </div>
+          </Card>
+        </Link>
+        <Link href="/function/tasks" className="block">
+          <Card className="flex-row items-center justify-between gap-4 border-l-2 border-l-info/70 px-4 py-3 transition hover:border-info/50">
+            <div className="flex items-center gap-2 text-xs">
+              <ZapIcon className="size-3.5 text-info" /> 异常/暂停任务
+            </div>
+            <div className="flex items-baseline gap-2">
+              <span className="font-mono font-semibold text-lg tabular-nums">
+                {(tasksByStatus.failed ?? 0) + (tasksByStatus.timeout ?? 0) + (tasksByStatus.paused ?? 0)}
+              </span>
+              <span className="text-[10px] text-muted-foreground">失败/超时/暂停</span>
+            </div>
+          </Card>
+        </Link>
       </div>
 
-      {/* ── Row 1: 5 stat cards ── */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        {/* 活跃任务 */}
-        <Card className="gap-1">
-          <CardHeader className="pb-0">
-            <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <TargetIcon className="size-3" /> 活跃任务
-            </div>
-            <div className="flex items-baseline gap-1.5">
-              <span className="font-semibold text-2xl tabular-nums">{tasksByStatus.running ?? 0}</span>
-              <span className="text-muted-foreground text-xs">/ {tasks.length}</span>
-            </div>
-          </CardHeader>
-          <CardContent className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px]">
-            {(tasksByStatus.running ?? 0) > 0 && <span className="text-blue-400">探索 {tasksByStatus.running}</span>}
-            {(tasksByStatus.paused ?? 0) > 0 && <span className="text-amber-400">暂停 {tasksByStatus.paused}</span>}
-            {(tasksByStatus.done ?? 0) > 0 && <span className="text-emerald-400">完成 {tasksByStatus.done}</span>}
-            {tasks.length === 0 && <span className="text-muted-foreground">暂无任务</span>}
-          </CardContent>
-        </Card>
-
-        {/* 确认发现 */}
-        <Card className="gap-1">
-          <CardHeader className="pb-0">
-            <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <BugIcon className="size-3" /> 确认发现
-            </div>
-            <div className="font-semibold text-2xl tabular-nums">{findingStatsData?.total ?? 0}</div>
-          </CardHeader>
-          <CardContent className="flex flex-wrap gap-2.5 text-[10px]">
-            <span className="text-rose-500">严重 {findingsBySev.critical}</span>
-            <span className="text-red-400">高危 {findingsBySev.high}</span>
-            <span className="text-amber-400">中危 {findingsBySev.medium}</span>
-            <span className="text-slate-400">低危 {findingsBySev.low}</span>
-          </CardContent>
-        </Card>
-
-        {/* 资产节点 */}
-        <Card className="gap-1">
-          <CardHeader className="pb-0">
-            <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <NetworkIcon className="size-3" /> 资产节点
-            </div>
-            <div className="font-semibold text-2xl tabular-nums">{totalAssets}</div>
-          </CardHeader>
-          <CardContent className="text-[10px] text-muted-foreground">跨任务共享</CardContent>
-        </Card>
-
-        {/* 流量交互 */}
-        <Card className="gap-1">
-          <CardHeader className="pb-0">
-            <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <ActivityIcon className="size-3" /> 流量交互
-            </div>
-            <div className="font-semibold text-2xl tabular-nums">{traffic.length}</div>
-          </CardHeader>
-          <CardContent className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-            {settings?.traffic_capture ? (
-              <>
-                <LiveDot />
-                <span>录制中</span>
-              </>
-            ) : (
-              <span>捕获未开启</span>
-            )}
-          </CardContent>
-        </Card>
-
-        {/* LLM 用量 */}
-        <Card className="gap-1">
-          <CardHeader className="pb-0">
-            <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <ZapIcon className="size-3" /> Token 用量
-            </div>
-            <div className="font-semibold text-2xl tabular-nums">
-              {fmtTokens(displayedTokens.input + displayedTokens.output) || "—"}
-            </div>
-          </CardHeader>
-          <CardContent className="text-[10px] text-muted-foreground">
-            入 {fmtTokens(displayedTokens.input)}（含缓存 {fmtTokens(displayedTokens.cacheRead)}）· 出{" "}
-            {fmtTokens(displayedTokens.output)}
-          </CardContent>
-        </Card>
-      </div>
+      {partialError && (
+        <Alert variant="destructive">
+          <AlertTitle>部分数据加载失败</AlertTitle>
+          <AlertDescription>个别接口暂时不可用，下方面板可能不是最新态势；系统会每 5–15 秒自动重试。</AlertDescription>
+        </Alert>
+      )}
 
       {/* ── Row 2: LLM Token 消耗 ── */}
       <Card className="p-4">
@@ -669,9 +622,7 @@ export default function DashboardPage() {
                     <span
                       className={cn(
                         "rounded px-1 py-0 text-[8px]",
-                        tokenTab === resolvedKey
-                          ? "bg-background/20 text-background"
-                          : "bg-emerald-500/20 text-emerald-400",
+                        tokenTab === resolvedKey ? "bg-background/20 text-background" : "bg-success/20 text-success",
                       )}
                     >
                       默认
@@ -706,19 +657,19 @@ export default function DashboardPage() {
                     label: "输入(未命中)",
                     value: displayedTokens.input - displayedTokens.cacheRead,
                     barColor: dailyTrendConfig.input.color!,
-                    text: "text-blue-400",
+                    text: "text-info",
                   },
                   {
                     label: "缓存命中",
                     value: displayedTokens.cacheRead,
                     barColor: dailyTrendConfig.cacheRead.color!,
-                    text: "text-emerald-400",
+                    text: "text-success",
                   },
                   {
                     label: "输出",
                     value: displayedTokens.output,
                     barColor: dailyTrendConfig.output.color!,
-                    text: "text-violet-400",
+                    text: "text-primary",
                   },
                 ].map(({ label, value, barColor, text }) => {
                   const pct = total > 0 ? (value / total) * 100 : 0;
@@ -748,9 +699,7 @@ export default function DashboardPage() {
               return (
                 <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2 text-[10px]">
                   <span className="text-muted-foreground">缓存命中率</span>
-                  <span
-                    className={cn("font-semibold tabular-nums", hitPct > 50 ? "text-emerald-400" : "text-amber-400")}
-                  >
+                  <span className={cn("font-semibold tabular-nums", hitPct > 50 ? "text-success" : "text-warning")}>
                     {hitPct}%
                   </span>
                 </div>
@@ -1068,7 +1017,7 @@ export default function DashboardPage() {
                   </span>
                   <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
                     <div
-                      className={cn("h-full rounded-full", ASSET_COLORS[type] ?? "bg-slate-400")}
+                      className={cn("h-full rounded-full", ASSET_COLORS[type] ?? "bg-muted-foreground")}
                       style={{ width: `${(count / assetMax) * 100}%` }}
                     />
                   </div>
@@ -1114,8 +1063,8 @@ export default function DashboardPage() {
                         className={cn(
                           "shrink-0 rounded border px-1 py-0 font-mono text-[9px]",
                           e.method === "GET"
-                            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-                            : "border-blue-500/30 bg-blue-500/10 text-blue-400",
+                            ? "border-success/30 bg-success/10 text-success"
+                            : "border-info/30 bg-info/10 text-info",
                         )}
                       >
                         {e.method}
@@ -1145,8 +1094,8 @@ export default function DashboardPage() {
                 className={cn(
                   "text-[10px]",
                   stats?.llm_configured
-                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-                    : "border-red-500/30 bg-red-500/10 text-red-400",
+                    ? "border-success/30 bg-success/10 text-success"
+                    : "border-destructive/30 bg-destructive/10 text-destructive",
                 )}
               >
                 {stats?.llm_configured ? "已配置" : "未配置"}
@@ -1159,9 +1108,7 @@ export default function DashboardPage() {
                 variant="outline"
                 className={cn(
                   "text-[10px]",
-                  settings?.traffic_capture
-                    ? "border-violet-500/30 bg-violet-500/10 text-violet-400"
-                    : "text-muted-foreground",
+                  settings?.traffic_capture ? "border-primary/30 bg-primary/10 text-primary" : "text-muted-foreground",
                 )}
               >
                 {settings?.traffic_capture ? "开启" : "关闭"}

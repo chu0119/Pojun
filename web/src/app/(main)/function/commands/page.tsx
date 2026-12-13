@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { PageHeader } from "@/components/page-header";
 
 import { BarChart3Icon, ChevronLeftIcon, ChevronRightIcon, Loader2Icon, SearchIcon, TerminalIcon } from "lucide-react";
 
@@ -125,15 +126,22 @@ export default function CommandsPage() {
   const rangeEnd = page * size + commands.length;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-4 lg:h-[calc(100svh-7.5rem)] lg:flex-none">
       {/* Header */}
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <TerminalIcon className="h-5 w-5 text-muted-foreground" />
-          <h1 className="font-semibold text-xl tracking-tight">工具执行</h1>
-          <Badge variant="secondary">{total}</Badge>
-        </div>
-      </div>
+      <PageHeader
+        eyebrow="ACTIONS / TERMINAL"
+        title="工具执行"
+        description="查看 Agent 与人工触发的全部工具调用：输入、输出、耗时与所属任务。排查执行失败或复盘攻击链时从这里开始。"
+        actions={
+          <>
+            <Badge variant="secondary">{total} 次调用</Badge>
+            <Button variant="outline" size="sm" className="h-8" onClick={() => setStatsOpen(true)}>
+              <BarChart3Icon className="size-4" />
+              统计
+            </Button>
+          </>
+        }
+      />
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2">
@@ -178,10 +186,11 @@ export default function CommandsPage() {
             variant="outline"
             size="icon"
             className="size-8"
+            aria-label="上一页"
             disabled={page <= 0}
             onClick={() => setPage((p) => Math.max(0, p - 1))}
           >
-            <ChevronLeftIcon />
+            <ChevronLeftIcon aria-hidden />
           </Button>
           <span className="tabular-nums">
             {page + 1} / {totalPages}
@@ -190,20 +199,21 @@ export default function CommandsPage() {
             variant="outline"
             size="icon"
             className="size-8"
+            aria-label="下一页"
             disabled={page + 1 >= totalPages}
             onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
           >
-            <ChevronRightIcon />
+            <ChevronRightIcon aria-hidden />
           </Button>
         </div>
       </div>
 
       {/* History table */}
-      <div className="flex h-[calc(100vh-13rem)] min-h-0 flex-col">
+      <div className="flex min-h-0 flex-col lg:flex-1">
         <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
-          <div className="min-h-0 flex-1 overflow-auto">
+          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden [&_[data-slot=table-container]]:overflow-x-visible">
             <Table>
-              <TableHeader className="sticky top-0 z-10 bg-card">
+              <TableHeader className="sticky top-0 z-10 bg-card max-lg:static">
                 <TableRow>
                   <TableHead className="w-[110px] md:w-[130px]">时间</TableHead>
                   <TableHead className="hidden w-[60px] md:table-cell">任务</TableHead>
@@ -261,7 +271,7 @@ export default function CommandsPage() {
                             失败
                           </Badge>
                         ) : (
-                          <Badge variant="secondary" className="text-emerald-600 text-xs">
+                          <Badge variant="secondary" className="text-success text-xs">
                             成功
                           </Badge>
                         )}
@@ -290,7 +300,7 @@ export default function CommandsPage() {
                   {statsErrors > 0 && (
                     <>
                       {" · 失败 "}
-                      <span className="text-red-600 tabular-nums dark:text-red-400">{statsErrors}</span>
+                      <span className="text-destructive tabular-nums">{statsErrors}</span>
                     </>
                   )}
                 </>
@@ -312,7 +322,7 @@ export default function CommandsPage() {
                     <div className="flex items-center gap-2">
                       <span className="truncate font-medium font-mono text-xs">{s.tool}</span>
                       {s.errors > 0 && (
-                        <span className="text-[11px] text-red-600 tabular-nums dark:text-red-400">失败 {s.errors}</span>
+                        <span className="text-[11px] text-destructive tabular-nums">失败 {s.errors}</span>
                       )}
                     </div>
                     <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
@@ -357,7 +367,7 @@ export default function CommandsPage() {
                       失败
                     </Badge>
                   ) : (
-                    <Badge variant="secondary" className="text-emerald-600 text-xs">
+                    <Badge variant="secondary" className="text-success text-xs">
                       成功
                     </Badge>
                   )}
@@ -366,7 +376,7 @@ export default function CommandsPage() {
               <div className="grid min-h-0 flex-1 grid-rows-2 divide-y">
                 <div className="flex min-h-0 min-w-0 flex-col">
                   <div className="border-b px-5 py-2 font-medium text-muted-foreground text-xs">输入 Input</div>
-                  <div className="min-h-0 flex-1 overflow-auto">
+                  <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden [&_[data-slot=table-container]]:overflow-x-visible">
                     <pre className="whitespace-pre-wrap break-all p-5 font-mono text-xs">
                       {toolInput(selected.command)}
                     </pre>
@@ -374,11 +384,11 @@ export default function CommandsPage() {
                 </div>
                 <div className="flex min-h-0 min-w-0 flex-col">
                   <div className="border-b px-5 py-2 font-medium text-muted-foreground text-xs">输出 Output</div>
-                  <div className="min-h-0 flex-1 overflow-auto">
+                  <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden [&_[data-slot=table-container]]:overflow-x-visible">
                     <pre
                       className={cn(
                         "whitespace-pre-wrap break-all p-5 font-mono text-xs",
-                        selected.is_error && "text-red-600 dark:text-red-400",
+                        selected.is_error && "text-destructive",
                       )}
                     >
                       {selected.output || "（空）"}

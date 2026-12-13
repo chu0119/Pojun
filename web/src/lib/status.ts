@@ -5,25 +5,25 @@ export type Tone = "neutral" | "blue" | "green" | "amber" | "red" | "rose" | "vi
 
 export const toneClasses: Record<Tone, string> = {
   neutral: "bg-muted text-muted-foreground border-transparent",
-  blue: "bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/20",
-  green: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
-  amber: "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/20",
-  red: "bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/20",
+  blue: "bg-info/15 text-info border-info/25",
+  green: "bg-success/15 text-success border-success/25",
+  amber: "bg-warning/15 text-warning border-warning/25",
+  red: "bg-destructive/15 text-destructive border-destructive/25",
   // rose 用作「严重」——实心高强调,视觉上明显高于「高危」的软红描边。
-  rose: "bg-rose-600 text-white border-rose-600 dark:bg-rose-600 dark:text-white",
-  violet: "bg-violet-500/15 text-violet-600 dark:text-violet-400 border-violet-500/20",
-  slate: "bg-slate-500/15 text-slate-600 dark:text-slate-400 border-slate-500/20",
+  rose: "bg-destructive text-destructive-foreground border-destructive",
+  violet: "bg-primary/15 text-primary border-primary/25",
+  slate: "bg-muted/70 text-muted-foreground border-border",
 };
 
 export const toneDot: Record<Tone, string> = {
   neutral: "bg-muted-foreground",
-  blue: "bg-blue-500",
-  green: "bg-emerald-500",
-  amber: "bg-amber-500",
-  red: "bg-red-500",
-  rose: "bg-white",
-  violet: "bg-violet-500",
-  slate: "bg-slate-500",
+  blue: "bg-info",
+  green: "bg-success",
+  amber: "bg-warning",
+  red: "bg-destructive",
+  rose: "bg-destructive-foreground",
+  violet: "bg-primary",
+  slate: "bg-muted-foreground",
 };
 
 interface StatusMeta {
@@ -51,6 +51,9 @@ const task: Record<string, StatusMeta> = {
   queued: { label: "排队中", tone: "amber" },
   running: { label: "运行中", tone: "blue" },
   paused: { label: "已暂停", tone: "amber" },
+  // 「仅创建」= 以暂停态落库但从未运行（DB 里同样是 paused=true）。它跟
+  // 「跑过之后被暂停」语义不同，给专属标签和配色（slate 中性，区别于 amber）。
+  created_only: { label: "仅创建", tone: "slate" },
   done: { label: "已完成", tone: "green" },
   failed: { label: "失败", tone: "red" },
   timeout: { label: "已超时", tone: "amber" },
@@ -125,4 +128,24 @@ export type StatusDomain = keyof typeof maps;
 
 export function statusMeta(domain: StatusDomain, key: string): StatusMeta {
   return maps[domain][key] ?? { label: key, tone: "neutral" };
+}
+
+// taskStatusLabel 让「目标没达成却因超时/轮数上限停下」的任务在 UI 上显示为未完成，
+// 而不是「已超时」这种容易被当成正常结束的标签（v0.6.31）。
+// taskStatusView 把 Task 映射成展示状态：仅创建任务优先显示「仅创建」，
+// 其余沿用后端下发的 status。列表、卡片、详情页徽章共用它，避免各处各算一套。
+export function taskStatusView(task: { status: string; created_only?: boolean; paused?: boolean }): string {
+  if (task.created_only) return "created_only";
+  return task.status;
+}
+
+export function taskStatusLabel(task: {
+  status: string;
+  goals_met?: number;
+  goals_total?: number;
+}): string | undefined {
+  if (task.status === "timeout" && (task.goals_total ?? 0) > 0 && (task.goals_met ?? 0) < (task.goals_total ?? 0)) {
+    return `未完成·已停止（${task.goals_met}/${task.goals_total} 目标）`;
+  }
+  return undefined;
 }

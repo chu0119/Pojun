@@ -112,7 +112,7 @@ function CopyButton({ text }: { text: string }) {
       title={copied ? "已复制" : "复制内容"}
       onClick={copy}
     >
-      {copied ? <CheckIcon className="size-3 text-emerald-600" /> : <CopyIcon className="size-3" />}
+      {copied ? <CheckIcon className="size-3 text-success" /> : <CopyIcon className="size-3" />}
     </Button>
   );
 }
@@ -138,6 +138,7 @@ export default function LLMRecordsPage() {
 
   // Inline detail panel (Burp-style split, not a dialog)
   const [selected, setSelected] = React.useState<LLMRecordItem | null>(null);
+  const [detailError, setDetailError] = React.useState("");
   const [detail, setDetail] = React.useState<LLMRecordDetail | null>(null);
   const [detailLoading, setDetailLoading] = React.useState(false);
   // 归一化视图 / HTTP 原文视图。原文是排查 provider 侧问题的唯一依据：归一化视图
@@ -271,12 +272,13 @@ export default function LLMRecordsPage() {
   const rangeEnd = page * size + records.length;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-4 lg:h-[calc(100svh-7.5rem)] lg:flex-none">
       {/* Header */}
+      <div className="mb-1 font-mono text-[10px] text-muted-foreground uppercase tracking-[0.14em]">SYSTEM / LLM RECORDS</div>
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-2">
           <RadioIcon className="h-5 w-5 text-muted-foreground" />
-          <h1 className="font-semibold text-xl tracking-tight">LLM 录制</h1>
+          <h1 className="font-semibold text-xl tracking-tight">LLM 记录</h1>
           <Badge variant="secondary">{total}</Badge>
         </div>
       </div>
@@ -383,10 +385,11 @@ export default function LLMRecordsPage() {
             variant="outline"
             size="icon"
             className="size-8"
+            aria-label="上一页"
             disabled={page <= 0}
             onClick={() => setPage((p) => Math.max(0, p - 1))}
           >
-            <ChevronLeftIcon />
+            <ChevronLeftIcon aria-hidden />
           </Button>
           <span className="tabular-nums">
             {page + 1} / {totalPages}
@@ -395,20 +398,21 @@ export default function LLMRecordsPage() {
             variant="outline"
             size="icon"
             className="size-8"
+            aria-label="下一页"
             disabled={page + 1 >= totalPages}
             onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
           >
-            <ChevronRightIcon />
+            <ChevronRightIcon aria-hidden />
           </Button>
         </div>
       </div>
 
       {/* History table + inline detail (Burp-style split) */}
-      <div className="flex h-[calc(100vh-13rem)] min-h-0 flex-col gap-3">
+      <div className="flex min-h-0 flex-col gap-3 lg:flex-1">
         <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
-          <div className="min-h-0 flex-1 overflow-auto">
+          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden [&_[data-slot=table-container]]:overflow-x-visible">
             <Table>
-              <TableHeader className="sticky top-0 z-10 bg-card">
+              <TableHeader className="sticky top-0 z-10 bg-card max-lg:static">
                 <TableRow>
                   <TableHead className="w-[110px] md:w-[130px]">时间</TableHead>
                   <TableHead className="hidden w-[60px] md:table-cell">任务</TableHead>
@@ -461,7 +465,7 @@ export default function LLMRecordsPage() {
                         <span className="block max-w-[9rem] truncate font-mono text-xs">{rec.model || "-"}</span>
                       </TableCell>
                       <TableCell className="hidden md:table-cell">
-                        <span className={cn("text-xs", rec.latency_ms > 30000 && "text-amber-500")}>
+                        <span className={cn("text-xs", rec.latency_ms > 30000 && "text-warning")}>
                           {fmtLatency(rec.latency_ms)}
                         </span>
                       </TableCell>
@@ -472,7 +476,7 @@ export default function LLMRecordsPage() {
                       </TableCell>
                       <TableCell>
                         {rec.status === "ok" ? (
-                          <Badge variant="secondary" className="text-emerald-600 text-xs">OK</Badge>
+                          <Badge variant="secondary" className="text-success text-xs">OK</Badge>
                         ) : (
                           <Badge variant="destructive" className="text-xs">Error</Badge>
                         )}
@@ -507,11 +511,11 @@ export default function LLMRecordsPage() {
               <span className="text-muted-foreground text-xs">
                 {fmtTime(selected.ts)}
               </span>
-              <span className={cn("text-xs", selected.latency_ms > 30000 && "text-amber-500")}>
+              <span className={cn("text-xs", selected.latency_ms > 30000 && "text-warning")}>
                 {fmtLatency(selected.latency_ms)}
               </span>
               {selected.status === "ok" ? (
-                <Badge variant="secondary" className="text-emerald-600 text-xs">OK</Badge>
+                <Badge variant="secondary" className="text-success text-xs">OK</Badge>
               ) : (
                 <Badge variant="destructive" className="text-xs">Error</Badge>
               )}
@@ -543,7 +547,7 @@ export default function LLMRecordsPage() {
                   <span>Request{showRaw && " · 原文"}</span>
                   <CopyButton text={reqText || ""} />
                 </div>
-                <div className="min-h-0 flex-1 overflow-auto">
+                <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden [&_[data-slot=table-container]]:overflow-x-visible">
                   {detailLoading ? (
                     <div className="flex items-center gap-2 p-3 text-muted-foreground text-xs">
                       <Loader2Icon className="size-3.5 animate-spin" />
@@ -561,7 +565,7 @@ export default function LLMRecordsPage() {
                   <span>Response{showRaw && " · 原文（SSE）"}</span>
                   <CopyButton text={respText || ""} />
                 </div>
-                <div className="min-h-0 flex-1 overflow-auto">
+                <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden [&_[data-slot=table-container]]:overflow-x-visible">
                   {detailLoading ? (
                     <div className="flex items-center gap-2 p-3 text-muted-foreground text-xs">
                       <Loader2Icon className="size-3.5 animate-spin" />
@@ -570,7 +574,7 @@ export default function LLMRecordsPage() {
                   ) : (
                     <pre className={cn(
                       "whitespace-pre-wrap break-all p-3 font-mono text-xs",
-                      selected.status !== "ok" && "text-red-600 dark:text-red-400",
+                      (detailError || selected.status !== "ok") && "text-destructive",
                     )}>
                       {respText || "（空）"}
                     </pre>
