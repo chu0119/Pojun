@@ -3,6 +3,21 @@
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
 ## [Unreleased]
+## [0.4.138] - 2026-12-13
+
+### 界面：多语言（中英俄日韩）+ 首装语言选择（内部版规划下放）
+
+- **i18n 框架**：自研 locale context + JSON 字典（回退链 当前→en→zh-CN→键名；
+  缺键永不报错），与 preferences 管道同构；五语字典 187 键，CI 门禁校验
+  五语键集一致 + web 字典与根字典一致。
+- **首装语言选择**：install.sh --lang= 参数 + 交互提示（$LANG 探测默认）；
+  config.json 注入 ui.locale，server 启动播种 settings 表（升级不覆盖）。
+- **切换入口**：顶栏 GlobeIcon 下拉 + 登录页角标 + 设置页 RadioGroup 五选；
+  cookie pre-paint 防闪烁 + 服务端 ui_locale 对账。
+- **后端消息目录**：writeErrT/writeErrTStatus 边界（首批 10 条 server.* 键），
+  按 ui_locale 返回对应文案；其余错误保持中文逐步迁移。
+- 明确不译：LLM 提示词（模型面中文有效）、DB 中的历史活动中文摘要（是数据不是 UI）。
+
 ## [0.4.137] - 2026-12-13
 
 ### 稳定性：不可达熔断退避 + 规划可见性 + 通知保留（内部版 v0.12.17–19 下放）
