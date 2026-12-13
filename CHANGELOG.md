@@ -3,6 +3,28 @@
 本项目的重要变更记录在此文件中，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
 ## [Unreleased]
+## [0.4.136] - 2026-12-13
+
+### 界面：控制台「战情指挥台」换血（内部版 v0.12.40 下放）
+
+- **五域 rail**：态势 → 目标 → 战果 → 行动 → 系统；路由不变（书签/外链不受影响），
+  域内明细进顶部子导航与 ⌘K 搜索；移动端底部 5 域导航。
+- **品牌 token 锁定**：全局设计令牌按语义收敛（AA 对比度），外壳样式独立
+  console.css；清除旧 preset 切换残留。
+- **顶部状态栏**：CPU / 内存 / 磁盘 / 运行时长常驻（10s 轮询、页面隐藏暂停、
+  3s 服务端缓存；非 Linux 显示「—」）。
+- **常驻出口横幅**：只在「被严格出口阻断（红）」或「会直连泄漏（琥珀）」时出现
+  （/api/egress/status，Peek 语义不推进轮换）。
+- **任务详情 Tab 收敛**：10 个平铺 Tab 归组为 作战台 / 态势 / 产出 三个一级组；
+  顶部域内导航溢出时可展开（v0.12.44 修复同步下放）。
+- 页面重设计随批：仪表盘 / 任务 / 发现 / 资产 / 对话 / skills / tools 等换用
+  PageHeader + StatHero；公开版特有数据层全保留。hostenv / llm / vulnintel /
+  proxypool / traffic / settings 六页维持旧布局（功能不受影响，二期对齐）。
+- 内部版独有功能页面不进导航不移植（experts / repeater / credentials /
+  skill-proposals / 武器库同步 / capabilities / 专家会话回放）。
+- 验收：1440/1024 两档 × 8 页面 Playwright 截图，零横向溢出、零 JS 错误；
+  tsc / NEXT_EXPORT 构建 / base-path 双门禁 / 四包独立库全量回归全绿。
+
 ## [0.4.135] - 2026-12-13
 
 ### 安全：管理面加固（issue #34，内部版下放）
