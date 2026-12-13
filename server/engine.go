@@ -1458,8 +1458,14 @@ func (e *Engine) handlePlannerRoundOutcome(t *Task, round int64, triggers []agen
 		// planner 恢复响应——下次唤醒再规划一轮。**不能**让它走进下面的
 		// "规划出错"分支后被静默吞掉，否则会退回「永久哑火」的旧症状。
 		log.Printf("[planner] task %s 规划轮超时(%s)，本轮作废，等下次唤醒重试", t.ID, plannerRoundLimit())
+		// 只写服务端日志时，用户只能看到「任务不动了」；把失败落到任务活动流，
+		// 任务页能直接看到原因（v0.12.14 审计：规划失败不可见）。
+		e.emitActivity(t, db.Activity{Worker: "planner", Kind: "error", IsError: true,
+			Summary: fmt.Sprintf("规划轮超时（%s），本轮作废，等待下次唤醒重试", plannerRoundLimit())})
 	case res.err != nil && ectx.Err() == nil:
 		log.Printf("[planner] task %s 规划出错: %v", t.ID, res.err)
+		e.emitActivity(t, db.Activity{Worker: "planner", Kind: "error", IsError: true,
+			Summary: fmt.Sprintf("规划出错：%s", truncateRunes(res.err.Error(), 300))})
 	case res.met:
 		// 自主推进续杯：目标全部达成时先问一句「还有没有活可干」。有未测资产/
 		// 高危漏洞且波次没用完 → 自动追加下一层目标，本轮不取消 worker、不

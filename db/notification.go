@@ -549,3 +549,24 @@ func (d *DB) NotificationStatsSnapshot(ctx context.Context) (*NotificationStats,
 	}
 	return &s, nil
 }
+
+// PruneNotificationsBefore 清理通知历史（存储巡检调用）：先删终态且早于 cutoff 的
+// 投递（sent/failed/skipped），再删已分派、早于 cutoff 且不再被任何投递引用的事件。
+// pending/sending 永不删除——它们还可能在重试/租约中；未分派事件也保留
+// （fan-out 可能还没跑到）。返回删除的投递数与事件数。
+func (d *DB) PruneNotificationsBefore(ctx context.Context, cutoff time.Time) (deliveries, events int64, err error) {
+	res, err := d.ExecContext(ctx, `DELETE FROM notification_deliveries
+WHERE created_at < $1 AND state IN ('sent','failed','skipped')`, cutoff)
+	if err != nil {
+		return 0, 0, err
+	}
+	deliveries, _ = res.RowsAffected()
+	res, err = d.ExecContext(ctx, `DELETE FROM notification_events e
+WHERE e.fanned_out AND e.created_at < $1
+  AND NOT EXISTS (SELECT 1 FROM notification_deliveries d WHERE d.event_id = e.id)`, cutoff)
+	if err != nil {
+		return deliveries, 0, err
+	}
+	events, _ = res.RowsAffected()
+	return deliveries, events, nil
+}
