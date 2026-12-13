@@ -19,7 +19,7 @@ import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSend
 import type { Settings } from "@/lib/types";
 
 
-import { HostAllowlistCard } from "./_components/host-allowlist-card";
+import { LanguageCard } from "./_components/language-card";import { HostAllowlistCard } from "./_components/host-allowlist-card";
 import { MFACard } from "./_components/mfa-card";
 import { PathPrefixCard } from "./_components/path-prefix-card";import { UpdateCard } from "./_components/update-card";
 import { TLSCard } from "./_components/tls-card";
@@ -578,6 +578,9 @@ export default function SystemSettingsPage() {
         </div>
         <div className="order-12 text-xs font-semibold uppercase tracking-wider text-muted-foreground lg:col-span-2">安全与管理</div>
         <div className="order-13 lg:col-span-2 [&_[data-slot=card]]:h-full">
+          <LanguageCard />
+        </div>
+        <div className="order-13b lg:col-span-2 [&_[data-slot=card]]:h-full">
           <MFACard />
         </div>
         <div className="order-14 lg:col-span-2 [&_[data-slot=card]]:h-full">

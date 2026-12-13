@@ -47,6 +47,11 @@ type Config struct {
 	SkillDir string     `json:"skill_dir"`
 	OAST     OASTConfig `json:"oast"`
 	Egress   Egress     `json:"egress"`
+	// UI 是首装语言选择的落地段（v0.4.138）：install.sh --lang 写入，
+	// server 启动时若 settings 表无 ui_locale 则播种一次。升级不覆盖。
+	UI struct {
+		Locale string `json:"locale"`
+	} `json:"ui"`
 }
 
 // Egress 是出口相关的文件级配置。LLM 等其余出口策略仍走应用内设置，

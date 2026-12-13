@@ -11,6 +11,7 @@ import { APP_CONFIG } from "@/config/app-config";
 import { fontVars } from "@/lib/fonts/registry";
 import { PREFERENCE_DEFAULTS } from "@/lib/preferences/preferences-config";
 import { AssetBootScript } from "@/scripts/asset-boot";
+import { LocaleBootScript } from "@/scripts/locale-boot";
 import { ThemeBootScript } from "@/scripts/theme-boot";
 import { PreferencesStoreProvider } from "@/stores/preferences/preferences-provider";
 
@@ -38,6 +39,7 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
     >
       <head>
         {/* Applies theme and layout preferences on load to avoid flicker and unnecessary server rerenders. */}
+        <LocaleBootScript />
         <ThemeBootScript />
         {/* 不依赖任何 chunk：入口脚本失败时 React 不会挂载，只有这段能给出反馈。 */}
         <AssetBootScript />

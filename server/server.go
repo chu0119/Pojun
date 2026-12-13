@@ -26,9 +26,11 @@ import (
 	"github.com/Autumn-27/norma/transcript"
 	"github.com/chu0119/pojun/agent"
 	c2native "github.com/chu0119/pojun/c2/native"
+	"github.com/chu0119/pojun/config"
 	"github.com/chu0119/pojun/db"
 	"github.com/chu0119/pojun/egress"
 	"github.com/chu0119/pojun/hostd"
+	"github.com/chu0119/pojun/i18n"
 	"github.com/chu0119/pojun/intercept"
 	"github.com/chu0119/pojun/listener"
 	"github.com/chu0119/pojun/llmpool"
@@ -260,6 +262,15 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.totp = newTOTPStore(dataDir)
 	s.mfaChallenges = newMFAChallengeStore()
 	s.reloadAdminGuard()
+	// 界面语言（v0.4.138）：启动时从 settings 表加载 ui_locale 到缓存；
+	// 若表无值且 config.json 带 ui.locale（首装 --lang），则播种一次。
+	if s.m != nil && s.m.pg != nil {
+		if v, ok, _ := s.m.pg.GetSetting("ui_locale"); ok && v != "" {
+			s.setUILocale(v)
+		} else {
+			s.seedUILocaleFromConfig(config.Load().UI.Locale)
+		}
+	}
 	// 资源自适应在设置页开启时可能修改 GOMAXPROCS/GOMEMLIMIT；先记下进程
 	// 启动值（Go 1.25+ 默认按 cgroup 配额算），关闭时才能原样恢复。
 	s.captureBaseRuntime()
@@ -343,7 +354,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.engine.EmitSystemActivity(t, fmt.Sprintf(
 			"目标连续不可达：已暂停，将在 %s 后自动恢复重试（第 %d 次退避；仍失败则继续按 5/15/30/60/120 分钟递增）。",
 			delay.Round(time.Second), level))
-	})	// Wire DB-stored prompt templates into the agents (新版方案 §3.3 / §5a). With no
+	}) // Wire DB-stored prompt templates into the agents (新版方案 §3.3 / §5a). With no
 	// override row, agents keep their built-in defaults — behavior is unchanged.
 	if m.pg != nil {
 		agent.PromptOverride = func(key string) (string, bool) {
@@ -1079,11 +1090,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}/scope", s.taskScopeList)
 	mux.HandleFunc("POST /api/tasks/{id}/scope", s.taskScopeAdd)
 	mux.HandleFunc("DELETE /api/tasks/{id}/scope/{sid}", s.taskScopeDelete)
-	mux.HandleFunc("POST /api/tasks/{id}/scope/{sid}/approve", s.taskScopeApprove)   // S1:运营者批准 agent 范围申请
-	mux.HandleFunc("POST /api/tasks/{id}/scope/{sid}/reject", s.taskScopeReject)    // S1:拒绝申请(同值重申报错)
-	mux.HandleFunc("GET /api/tasks/{id}/quarantine", s.taskQuarantineList)          // S1b:范围外资产隔离区
+	mux.HandleFunc("POST /api/tasks/{id}/scope/{sid}/approve", s.taskScopeApprove) // S1:运营者批准 agent 范围申请
+	mux.HandleFunc("POST /api/tasks/{id}/scope/{sid}/reject", s.taskScopeReject)   // S1:拒绝申请(同值重申报错)
+	mux.HandleFunc("GET /api/tasks/{id}/quarantine", s.taskQuarantineList)         // S1b:范围外资产隔离区
 	mux.HandleFunc("DELETE /api/tasks/{id}/quarantine/{qid}", s.taskQuarantineDelete)
-	mux.HandleFunc("GET /api/tasks/{id}/scope-violations", s.taskScopeViolations)   // S2:越界记账(最近记录+24h 计数)
+	mux.HandleFunc("GET /api/tasks/{id}/scope-violations", s.taskScopeViolations)  // S2:越界记账(最近记录+24h 计数)
 	mux.HandleFunc("GET /api/tasks/{id}/goals", s.listGoals)                       // 目标管理:列出本任务全部目标
 	mux.HandleFunc("POST /api/tasks/{id}/goals", s.addGoal)                        // 目标管理:人工新增目标(复活任务)
 	mux.HandleFunc("PATCH /api/tasks/{id}/goals/{gid}", s.editGoal)                // 目标管理:修改目标(复活任务)
@@ -4207,6 +4218,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"traffic_retention_days":        s.trafficRetentionDays(),
 		"traffic_evidence_window_hours": s.trafficEvidenceHours(),
 		"traffic_evidence_max_gb":       s.trafficEvidenceMaxGB(),
+		"ui_locale":                     s.uiLocale(),
 		"storage_llm_keep_days":         s.llmKeepDays(),
 		"storage_llm_max_rows":          s.llmMaxRows(),
 		"agent_traffic_binding":         s.m.pg.GetBool(settingAgentTrafficBinding, false),
@@ -4335,6 +4347,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// 证据模式短窗口与容量上限；LLM 审计留存（0=关闭）。
 		TrafficEvidenceHours *int    `json:"traffic_evidence_window_hours"`
 		TrafficEvidenceMaxGB *int    `json:"traffic_evidence_max_gb"`
+		UILocale             *string `json:"ui_locale"`
 		StorageLLMKeepDays   *int    `json:"storage_llm_keep_days"`
 		StorageLLMMaxRows    *int    `json:"storage_llm_max_rows"`
 		AgentTrafficBinding  *bool   `json:"agent_traffic_binding"`
@@ -4922,6 +4935,19 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
+	}
+	// 界面语言（v0.4.138）：五语目录；非法值 400。写 settings 表 + 刷新缓存。
+	if req.UILocale != nil {
+		loc := i18n.NormalizeLocale(*req.UILocale)
+		if loc == "" {
+			writeErr(w, 400, "不支持的语言；可选 zh-CN / en / ru / ja / ko")
+			return
+		}
+		if err := s.m.pg.SetSetting("ui_locale", loc); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		s.setUILocale(loc)
 	}
 	if req.GlobalProxy != nil {
 		if s.proxyLoopsToRecorder(*req.GlobalProxy) {

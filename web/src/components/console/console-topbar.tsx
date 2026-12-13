@@ -9,6 +9,7 @@ import { withBase } from "@/lib/base-path";
 
 import { Bell, ChevronDown, ChevronRight, Ellipsis } from "lucide-react";
 
+import { LanguageSwitcher } from "./language-switcher";
 import { SearchDialog } from "@/app/(main)/_components/sidebar/search-dialog";
 import { ThemeSwitcher } from "@/app/(main)/_components/sidebar/theme-switcher";
 import { UpdateBadge } from "@/app/(main)/_components/update-badge";
@@ -200,6 +201,7 @@ export function ConsoleTopbar() {
         {workers ?? "—"} WORKERS · LIVE
       </span>
       <SearchDialog />
+      <LanguageSwitcher />
       <Link prefetch={false} href="/system/notify" className="c-iconbtn" aria-label="通知推送">
         <Bell className="size-4" />
       </Link>

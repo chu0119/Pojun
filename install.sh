@@ -50,6 +50,7 @@ IMAGE="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
 TOOLS_BASE=1; TOOLS_PENTEST=1; TOOLS_DOCS=1; TOOLS_GITHUB=1; TOOLS_CATALOG=1
 TOOLS_CHOSEN=0
 ASSUME_YES=0
+UI_LANG=""   # 空=自动从 $LANG 探测；ask=交互提示；zh-CN/en/ru/ja/ko=显式指定
 # 是否安装特权助手 pojun-hostd(提供「系统 → 宿主环境」页的一键安装)。
 # 默认装;不想让 Web 端具备装包能力时用 --no-installer 关掉。
 WITH_INSTALLER=1
@@ -115,6 +116,8 @@ EOF
 for arg in "$@"; do
   case "$arg" in
     --mode=*)          MODE="${arg#--mode=}" ;;
+    --lang=*)          UI_LANG="${arg#--lang=}" ;;
+    --lang)            UI_LANG="ask" ;;
     --with-tools)      WITH_TOOLS=1 ;;
     --version=*)       VERSION="${arg#--version=}" ;;
     --dir=*)           INSTALL_DIR="${arg#--dir=}"; DIR_EXPLICIT=1 ;;
@@ -345,6 +348,45 @@ configure_proxy
 # ── 装机预检（宝塔式：先把环境摸清楚，问题前置暴露）────────────
 # 在选模式之前跑一遍：系统/内存/磁盘/systemd/网络可达性/端口占用。
 # 绝大多数是「报告 + 建议」；只有二进制模式下缺 systemd 会直接终止（硬前置）。
+
+# ── 界面语言 / Interface language ──
+# UI_LANG 空=从 $LANG 探测；ask=交互提示；zh-CN/en/ru/ja/ko 直接采用。
+if [ -z "$UI_LANG" ]; then
+  case "${LANG:-}" in
+    en*)     UI_LANG="en" ;;
+    ru*)     UI_LANG="ru" ;;
+    ja*)     UI_LANG="ja" ;;
+    ko*)     UI_LANG="ko" ;;
+    *)       UI_LANG="zh-CN" ;;
+  esac
+fi
+if [ "$UI_LANG" = "ask" ] && [ "$ASSUME_YES" != "1" ] && [ "$CAN_PROMPT" = "1" ]; then
+  echo "── 界面语言 / Interface language ──"
+  echo "  1) 中文 (默认)"
+  echo "  2) English"
+  echo "  3) Русский"
+  echo "  4) 日本語"
+  echo "  5) 한국어"
+  printf "选择 / Choose [1-5, default=1]: "
+  read -r lang_ans </dev/tty || lang_ans=""
+  case "$lang_ans" in
+    2) UI_LANG="en" ;;
+    3) UI_LANG="ru" ;;
+    4) UI_LANG="ja" ;;
+    5) UI_LANG="ko" ;;
+    *) UI_LANG="zh-CN" ;;
+  esac
+fi
+case "$UI_LANG" in
+  en|ru|ja|ko|zh-CN) ;;
+  *) UI_LANG="zh-CN" ;;
+esac
+UI_JSON=''
+if [ "$UI_LANG" != "zh-CN" ]; then
+  UI_JSON=',
+  "ui": { "locale": "'"$UI_LANG"'" }'
+fi
+ok "界面语言 / UI language: $UI_LANG"
 preflight(){
   info "── 装机预检 ──"
   # 预检在 set -e + pipefail 下运行：每一条探测都必须容错（|| true），
@@ -1109,7 +1151,7 @@ deploy_binary(){
     "password": "$DB_PASS",
     "dbname": "pojun",
     "sslmode": "disable"
-  }
+  }$UI_JSON
 }
 JSON
     chown "$RUN_USER:$RUN_USER" "$INSTALL_DIR/config.json"
@@ -1313,7 +1355,7 @@ deploy_binary_darwin(){
     "password": "$DB_PASS",
     "dbname": "pojun",
     "sslmode": "disable"
-  }
+  }$UI_JSON
 }
 JSON
     chmod 600 "$INSTALL_DIR/config.json"

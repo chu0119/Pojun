@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { useRouter } from "next/navigation";
 
+import { LanguageSwitcher } from "@/components/console/language-switcher";
 import { AlertTriangle, ShieldHalf } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -150,6 +151,9 @@ export default function LoginPage() {
 
   return (
     <div className="relative flex min-h-dvh flex-col items-center justify-center overflow-hidden p-6">
+      <div className="absolute right-4 top-4 z-10">
+        <LanguageSwitcher />
+      </div>
       {/* 背景：双层动画光晕 + 细网格 + 底部渐隐 */}
       <div aria-hidden className="pointer-events-none absolute inset-0">
         <div className="absolute inset-0 bg-background" />
