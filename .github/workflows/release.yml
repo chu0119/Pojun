@@ -153,7 +153,7 @@ jobs:
             echo ""
             echo "**Windows**：使用 Docker Desktop（WSL2 后端），见 README「快速开始」。"
             echo "**升级**：已有部署走页面「一键更新」，或用本页对应平台的 zip + SHA256SUMS 原地换装。"
-            echo "**镜像**：\`ghcr.io/chu0119/pojun:$GITHUB_REF_NAME\`（amd64/arm64；Docker 形态工具链随镜像内置）。"
+            echo "**镜像**：\`ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]'):$GITHUB_REF_NAME\`（amd64/arm64；Docker 形态工具链随镜像内置）。"
             echo ""
             echo "详细安装/配置/预设说明见 README 与 docs/部署手册.md。"
             echo ""
@@ -244,7 +244,7 @@ jobs:
           DOCKERHUB_OK: ${{ needs.docker-cred-check.outputs.ok }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
-          imgs="ghcr.io/chu0119/pojun"
+          imgs="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
           if [ "$DOCKERHUB_OK" = "true" ] && [ -n "$DOCKERHUB_USERNAME" ]; then
             imgs="$imgs,${DOCKERHUB_USERNAME}/pojun"
           fi
