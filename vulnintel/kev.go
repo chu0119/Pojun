@@ -43,24 +43,41 @@ func (c *NvdClient) FetchKEV(ctx context.Context) (*KevCatalog, error) {
 		base = "https://www.cisa.gov"
 	}
 	// KEV lives on cisa.gov regardless of the NVD base override; only tests swap it.
-	feedURL := base + "/sites/default/files/feeds/known_exploited_vulnerabilities.json"
-	if _, err := url.Parse(feedURL); err != nil {
-		return nil, err
+	feedURLs := []string{base + "/sites/default/files/feeds/known_exploited_vulnerabilities.json"}
+	if base == "https://www.cisa.gov" {
+		// CISA 官方在 GitHub 同步同一目录文件（分钟级延迟）：cisa.gov 常被
+		// Akamai 按地区/出口 IP 403，给一条不依赖 cisa.gov 的 fallback。
+		feedURLs = append(feedURLs, "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
-	if err != nil {
-		return nil, err
+	var resp *http.Response
+	var lastErr error
+	for _, feedURL := range feedURLs {
+		if _, err := url.Parse(feedURL); err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", "application/json")
+		resp, err = c.HTTP.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode == http.StatusOK {
+			lastErr = nil
+			break
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		resp.Body.Close()
+		lastErr = fmt.Errorf("kev feed status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		resp = nil
 	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return nil, err
+	if resp == nil {
+		return nil, lastErr
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("kev feed status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
 	var raw struct {
 		CatalogVersion  string `json:"catalogVersion"`
 		DateReleased    string `json:"dateReleased"`
