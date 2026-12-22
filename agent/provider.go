@@ -694,6 +694,14 @@ func logTestConnection(c Config, capt *llmrec.Capture) {
 		return
 	}
 	for i, a := range attempts {
+		// 成功响应体是 SSE 流，含模型思考/正式回答（可能还有用户目标内容）；
+		// 连接测试通过时只需要状态码与体积，正文不落服务端日志。
+		// （内部版 v0.12.68 取长，批四 #9。）
+		if a.Status >= 200 && a.Status < 300 {
+			log.Printf("[llm-test] %s / %s @ %s — 尝试 %d/%d HTTP %d（成功，响应 %d 字节，正文不落日志）",
+				c.Provider(), c.Model, c.BaseURL, i+1, len(attempts), a.Status, len(a.Body))
+			continue
+		}
 		log.Printf("[llm-test] %s / %s @ %s — 尝试 %d/%d HTTP %d\n响应体: %s",
 			c.Provider(), c.Model, c.BaseURL, i+1, len(attempts), a.Status, clipBody(a.Body))
 	}

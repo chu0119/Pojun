@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
@@ -521,15 +520,13 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 			words = AutoFinishWrapup("planner", tc.FinalReason)
 		}
 		situational += "\n\n【任务终局收尾（本轮特殊指令，覆盖上面的常规规划流程）】：" + words
-	} else if tc.DeadlineUnix > 0 {
-		// 临期扫尾（预算耗尽型失败的直接治理）：DVWA 对照实验 4 轮全部烧满预算、
-		// Blind SQLi 独立模块 4 轮缺 3——「URL/参数已知的低悬果实」需要显式指令
-		// 才会在临期被拾起，否则轮次永远花在已开出的长链上。剩余 ≤5 分钟且未到
-		// 终局轮时注入，让 planner 把余量花在快验上而不是新长链。
-		if rem := time.Until(time.Unix(tc.DeadlineUnix, 0)); rem > 0 && rem <= 5*time.Minute {
-			situational += fmt.Sprintf("\n\n【临期扫尾（任务剩余约 %d 秒）】：时间即将耗尽——本轮只做三件事：① 对照任务目标列举的漏洞类别与已有 findings，找出【还没覆盖的类别或已知页面】；② 用 add_intent 派 1–3 条快验意图（summary 写明「只验证 X，看到 Y 即成」，锚定已知 URL/参数，短平快，不派长链）；③ 不开任何新方向、不接续旧链。优先拾起「URL/参数已知却还没测」的低悬果实——它们正是临期最容易漏掉的部分。", int(rem.Seconds()))
-		}
 	}
+	// 临期扫尾（预算耗尽型失败的直接治理）：DVWA 对照实验 4 轮全部烧满预算、
+	// Blind SQLi 独立模块 4 轮缺 3。两路确定性提示（内部版 v0.12.58 取长）：
+	// ① goalCheck——任务目标文本里点名的漏洞模块 vs 已有意图/发现的确定性核对，
+	//   缺口在每轮 planning input 里显式列出（不等临期）；
+	// ② taskDeadlineNudge——最后 1/4 墙钟（窗口 2–15 分钟）的角色化收尾提示。
+	goalCheck := goalCoverageHintForTask(ts, goal)
 	// 本任务的工作目录 <workDir>/tasks/<taskID>，先建好。
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	// 共享目录注入：planner 也要能调 job_start/job_status/save_script/run_script/
@@ -583,7 +580,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		DeepSeekSearchModel:   p.webSearch.DeepSeekModel,
 		WebSearchProxy:        p.webSearch.Proxy,
 		BashEnv:               bashChildEnv(p.proxyAddr, p.proxyCACert), // Bash 子命令默认走代理+信任 CA+凭据遮蔽+身份环境
-		WorkingDir:            taskDir,                              // 本任务工作目录 <workDir>/tasks/<taskID>
+		WorkingDir:            taskDir,                                  // 本任务工作目录 <workDir>/tasks/<taskID>
 		ToolOutputDir:         cmdOutDir(taskDir),
 		MaxTurns:              p.maxTurns, // 0 = unlimited (configurable in agent management)
 		MaxDuration:           maxDur,     // 0=不限;有 deadline 时=距 deadline 剩余
@@ -622,8 +619,11 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	}
 	// 硬底线在 system 顶部已完整声明（最高优先），user 里只压成一句提醒——
 	// 整段重复每轮多烧 ~200 token 且两处措辞会日久漂移（体检 B8）。
-	input := lead + situational + "\n\n据上面的态势，判定目标。目标已【真正达成】（已拿到目标成果/已确认目标漏洞）时用 prove_goal 逐个标记。硬底线提醒见 system 顶部：目标未达成且 frontier_open=0 且无 running 意图时，本轮必须产出意图。" +
-		renderPlannerTodos(opts.Todos.List())
+	if goalCheck != "" {
+		goalCheck = "\n\n" + goalCheck
+	}
+	input := lead + situational + goalCheck + "\n\n据上面的态势，判定目标。目标已【真正达成】（已拿到目标成果/已确认目标漏洞）时用 prove_goal 逐个标记。硬底线提醒见 system 顶部：目标未达成且 frontier_open=0 且无 running 意图时，本轮必须产出意图。" +
+		renderPlannerTodos(opts.Todos.List()) + taskDeadlineNudge(tc, "planner")
 	// MaxDuration 现在会在墙钟到点打断在跑工具并就地进收尾(在活 ctx 上),单轮卡死不再
 	// 绕过收尾,无需外部硬 ctx 兜底。ctx 只承载 pause / kill / shutdown。
 	_, _, err = captureRun(ctx, opts, input,

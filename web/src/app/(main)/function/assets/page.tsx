@@ -138,6 +138,9 @@ export default function AssetsPage() {
   const [companyDeleteAssets, setCompanyDeleteAssets] = React.useState(false);
   const [companyDeleting, setCompanyDeleting] = React.useState(false);
 
+  // 重新归属：按各企业资产范围规则重算全部资产归属（后端 RecomputeAttribution）。
+  const [reattributing, setReattributing] = React.useState(false);
+
   // Companies + per-type counts (tab badges) — loaded on demand, no background polling.
   const loadMeta = React.useCallback(() => {
     api
@@ -233,6 +236,19 @@ export default function AssetsPage() {
       setCompanyDeleting(false);
       setCompanyDeleteTarget(null);
       setCompanyDeleteAssets(false);
+    }
+  };
+
+  const reattribute = async () => {
+    setReattributing(true);
+    try {
+      await api.reattributeCompanies();
+      toast.success("已按企业范围规则重新归属资产");
+      refresh();
+    } catch (e) {
+      toast.error(`重新归属失败：${String((e as Error)?.message ?? e)}`);
+    } finally {
+      setReattributing(false);
     }
   };
 
@@ -364,7 +380,18 @@ export default function AssetsPage() {
         </div>
 
         {/* 企业 */}
-        <TabsContent value="company" className="mt-0 flex min-h-0 flex-1 flex-col">
+        <TabsContent value="company" className="mt-0 flex min-h-0 flex-1 flex-col gap-2">
+          <div className="flex items-center justify-end">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={reattributing}
+              onClick={() => void reattribute()}
+              title="按各企业的资产范围规则重新认领资产（无规则命中的置为未归属）"
+            >
+              <RefreshCwIcon className={cn("size-3.5", reattributing && "animate-spin")} /> 重新归属
+            </Button>
+          </div>
           <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
             <div className="min-h-0 flex-1 overflow-auto">
               <Table>

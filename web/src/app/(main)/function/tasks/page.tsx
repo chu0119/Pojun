@@ -436,7 +436,7 @@ export default function TasksPage() {
   const [statusFilter, setStatusFilter] = React.useState<TaskStatus | "all">("all");
   const [categoryFilter, setCategoryFilter] = React.useState("all");
   const [filtersHydrated, setFiltersHydrated] = React.useState(false);
-  const [sortPreference, setSortPreference] = useStoredSortPreference(
+  const [sortPreference, setSortPreference, sortHydrated] = useStoredSortPreference(
     TASK_SORT_PREFERENCE_KEY,
     TASK_SORT_FIELDS,
     "id",
@@ -621,10 +621,15 @@ export default function TasksPage() {
   // re-render the whole page for nothing. Bail out when it matches.
   const lastRef = React.useRef<string>("");
 
+  // 请求序号防竞态：晚到的旧响应不得覆盖新筛选下的新数据（内部版 v0.12.63 取长）。
+  const taskLoadSeq = React.useRef(0);
+
   const load = React.useCallback(() => {
+    const seq = ++taskLoadSeq.current;
     api
       .tasks()
       .then((r) => {
+        if (seq !== taskLoadSeq.current) return;
         const next = r.tasks.map((t) => (t.id === r.active ? { ...t, active: true } : t));
         const sig = JSON.stringify(next);
         if (sig === lastRef.current) return;
@@ -648,12 +653,17 @@ export default function TasksPage() {
       });
   }, []);
 
+  // 偏好水合完成前不发首查：否则先用默认排序拉一页，再被水合后的条件覆盖，
+  // 后退/刷新时短暂显示错误列表（内部版 v0.12.63 取长）。
+  const preferencesReady = filtersHydrated && sortHydrated;
+
   React.useEffect(() => {
+    if (!preferencesReady) return;
     load();
     loadCategories();
     const i = setInterval(load, POLL_MS);
     return () => clearInterval(i);
-  }, [load, loadCategories]);
+  }, [preferencesReady, load, loadCategories]);
 
   const refreshCategoriesAndTasks = React.useCallback(() => {
     lastRef.current = "";
@@ -1350,7 +1360,7 @@ export default function TasksPage() {
                         >
                           {t("tasks.table.token")}
                         </TableHead>
-                        <TableHead className="sticky right-0 z-10 w-44 bg-card text-right shadow-[-1px_0_0_0_var(--border)]">
+                        <TableHead className="sticky right-0 z-10 w-60 bg-card text-right shadow-[-1px_0_0_0_var(--border)]">
                           {t("common.actions")}
                         </TableHead>
                       </TableRow>
@@ -1603,7 +1613,15 @@ const TaskRow = React.memo(function TaskRow({
         {task.goal}
       </TableCell>
       <TableCell>
-        <StatusBadge domain="task" value={task.status} dot />
+        <div className="flex items-center justify-center gap-1">
+          <StatusBadge domain="task" value={task.status} dot />
+          {/* 自主推进徽章：开启自主推进且任务在跑/暂停时展示（运行中/暂停才需要关注推进节奏） */}
+          {task.autopilot === true && (task.status === "running" || task.status === "paused") && (
+            <Badge variant="secondary" className="px-1.5 text-[10px] text-primary" title="自主推进中">
+              自主
+            </Badge>
+          )}
+        </div>
       </TableCell>
       <TableCell className="text-center text-muted-foreground text-xs tabular-nums">
         {typeof task.goals_total === "number" && task.goals_total > 0 ? (
@@ -1788,7 +1806,15 @@ function TaskMobileCard({
             <span className="tabular-nums">{fmtDateTime(task.created_unix)}</span>
           </div>
         </div>
-        <StatusBadge domain="task" value={task.status} dot />
+        <div className="flex shrink-0 items-center gap-1">
+          {/* 自主推进徽章：开启自主推进且任务在跑/暂停时展示（运行中/暂停才需要关注推进节奏） */}
+          {task.autopilot === true && (task.status === "running" || task.status === "paused") && (
+            <Badge variant="secondary" className="px-1.5 text-[10px] text-primary" title="自主推进中">
+              自主
+            </Badge>
+          )}
+          <StatusBadge domain="task" value={task.status} dot />
+        </div>
       </div>
       {task.description ? (
         <Link

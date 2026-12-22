@@ -191,6 +191,7 @@ type workExecution struct {
 	cancel context.CancelCauseFunc
 	done   chan error
 	action string // user action: pause | cancel
+	taskID string // owning task (constraint steering: SteerTaskWorkers broadcast)
 }
 
 // EngineTaskSnapshot 是诊断包用的引擎运行态快照（只读，不读 DB、不发请求）。
@@ -546,10 +547,35 @@ func NewEngine(m *Manager) *Engine {
 }
 
 // registerWork records the cancel for the work currently running intentID.
-func (e *Engine) registerWork(intentID int64, cancel context.CancelCauseFunc) {
+func (e *Engine) registerWork(intentID int64, taskID string, cancel context.CancelCauseFunc) {
 	e.workMu.Lock()
-	e.work[intentID] = &workExecution{cancel: cancel, done: make(chan error, 1)}
+	e.work[intentID] = &workExecution{cancel: cancel, done: make(chan error, 1), taskID: taskID}
 	e.workMu.Unlock()
+}
+
+// SteerTaskWorkers queues msg to every running work of taskID (constraint changes:
+// the worker delivers it before its next non-writeback tool call — no restart).
+// Returns the number of running works the message was queued to.
+func (e *Engine) SteerTaskWorkers(taskID string, msg string) int {
+	if strings.TrimSpace(msg) == "" {
+		return 0
+	}
+	e.workMu.Lock()
+	var ids []int64
+	for iid, wex := range e.work {
+		if wex != nil && wex.taskID == taskID {
+			ids = append(ids, iid)
+		}
+	}
+	if len(ids) > 0 {
+		e.steerMu.Lock()
+		for _, iid := range ids {
+			e.steerBox[iid] = append(e.steerBox[iid], msg)
+		}
+		e.steerMu.Unlock()
+	}
+	e.workMu.Unlock()
+	return len(ids)
 }
 
 // detachWork removes the live control handle once Execute has returned. complete
@@ -1275,7 +1301,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				t.clearSettle()
 				log.Printf("[autopilot] task %s 忽略收尾判据 %s，继续规划", t.ID, reason)
 				_ = e.m.pg.InsertAutopilotEvent(t.ID, "settle_suppressed", "自主推进：忽略 "+reason+" 收尾判据")
-			} else if reason != "auto_rounds" && t.hasPendingFreshDirection() {
+			} else if reason != "auto_rounds" && reason != "manual_finish" && t.hasPendingFreshDirection() {
+				// manual_finish 是人工显式收口（批四 P1）：不允许被新方向重置，否则
+				// 人工结束后任务又被 fresh direction 拉回规划、autopilot 无限循环重现。
 				t.clearSettle()
 				if err := e.m.pg.ResetTaskProgress(t.ID); err != nil {
 					log.Printf("[auto-finish] task %s 新目标重置进度失败: %v", t.ID, err)
@@ -1584,7 +1612,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	// per-work child context so the planner's kill_work can stop just this work.
 	workCtx, workCancel := context.WithCancelCause(ectx)
-	e.registerWork(intent.ID, workCancel)
+	e.registerWork(intent.ID, t.ID, workCancel)
 	// wrap the guard hooks so steer_work can inject a mid-run course-correction
 	// for THIS intent (drained before the worker's next tool call).
 	iid := intent.ID

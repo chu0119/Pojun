@@ -1,6 +1,7 @@
 package server
 
 import (
+	"strings"
 	"context"
 	"path/filepath"
 
@@ -158,7 +159,7 @@ func (e *Engine) clockCtx(base context.Context, t *Task, final bool, reason stri
 	if dl <= 0 && !final {
 		return base // no timeout → unchanged behavior
 	}
-	return agent.WithTaskClock(base, agent.TaskClock{DeadlineUnix: dl, Final: final, FinalReason: reason})
+	return agent.WithTaskClock(base, agent.TaskClock{DeadlineUnix: dl, Final: final, FinalReason: reason, TotalSeconds: t.TimeoutSeconds})
 }
 
 // ---------- 协调器 ----------
@@ -267,12 +268,40 @@ func settleTerminalStatus(metGoals, totalGoals int, reason string, finalRoundMet
 	if reason == "budget" && !finalRoundMet {
 		return "timeout"
 	}
+	// 人工结束按「未完成」落 timeout（同预算口径），避免显示成 done。
+	if reason == "manual_finish" && !finalRoundMet {
+		return "timeout"
+	}
 	return "done"
 }
 
 // settleTask runs the ordered settle sequence once (§4 steps ①–⑥).
 func (e *Engine) settleTask(ctx context.Context, t *Task) {
 	e.settleTaskWithReason(ctx, t, "timeout", "到达任务超时上限")
+}
+
+// ManualFinishTask 由运营者显式结束任务（含自主推进且目标被外部条件永久阻塞的情况）。
+// 目标未达成时按现有终态口径落 timeout（界面显示「未完成·已停止」），不伪造 goal met。
+// 修复 autopilot + 无 deadline 目标被外部条件永久阻塞时的无限循环：planner 遵人工收尾
+// 不再派意图，但 autopilot 看门狗仍每轮唤醒。settle 在后台执行（需要 drain 在跑 worker），
+// 调用后返回即可轮询任务状态。（内部版 v0.12.66 取长，批四 P1）
+func (e *Engine) ManualFinishTask(taskID, detail string) error {
+	if e == nil || e.m == nil {
+		return fmt.Errorf("引擎不可用")
+	}
+	t, ok := e.m.Task(taskID)
+	if !ok || t == nil {
+		return fmt.Errorf("任务不存在")
+	}
+	if isTerminalStatus(t.lifecycleSnapshot().Status) {
+		return fmt.Errorf("任务已是终态，无需结束")
+	}
+	detail = strings.TrimSpace(detail)
+	if detail == "" {
+		detail = "人工结束任务"
+	}
+	go e.settleTaskWithReason(context.Background(), t, "manual_finish", detail)
+	return nil
 }
 
 // settleTaskWithReason 是统一收尾入口。reason:
@@ -295,11 +324,17 @@ func (e *Engine) settleTaskWithReason(ctx context.Context, t *Task, reason, deta
 		label = "自动收尾：" + detail
 	case "budget":
 		label = "任务预算耗尽：" + detail
+	case "manual_finish":
+		label = "人工结束任务"
 	}
 	log.Printf("[settle] task %s 进入收尾（%s）", t.ID, label)
 	if reason != "timeout" {
+		summary := fmt.Sprintf("自动收尾：%s", detail)
+		if reason == "manual_finish" {
+			summary = "人工结束任务：" + detail
+		}
 		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
-			Summary: fmt.Sprintf("自动收尾：%s", detail)})
+			Summary: summary})
 	}
 	// ④ 等在跑 worker/planner drain(在跑 run 因夹逼的 MaxDuration 自行进收尾);
 	// 超过 grace 仍未清空 → 硬 cancel 该任务 exec ctx(settling-aware 分支正确归类)。
@@ -320,7 +355,7 @@ func (e *Engine) settleTaskWithReason(ctx context.Context, t *Task, reason, deta
 	// timeout 用超时收尾词，自动收尾用“按策略收尾”词。
 	met := reason == "goal_met"
 	// 预算收尾不再跑终局 planner：多跑一轮只会继续烧预算，且目标判定已无意义。
-	if reason != "goal_met" && reason != "budget" {
+	if reason != "goal_met" && reason != "budget" && reason != "manual_finish" {
 		met = e.runFinalPlannerRound(ctx, t, reason)
 	}
 	if !e.beginTaskOperation(t.ID) {

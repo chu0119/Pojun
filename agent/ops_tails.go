@@ -32,7 +32,7 @@ var scannerFirstGuidance = `
   高价值路径优先手测：` + "`/swagger`" + `、` + "`/swagger-ui`" + `、` + "`/v2/api-docs`" + `、` + "`/openapi.json`" + `、
   ` + "`/actuator`" + `、` + "`/debug`" + `、` + "`/.git/HEAD`" + `、` + "`/backup.zip`" + `、` + "`/api-docs`" + `。
   命中即用 api_contract 解析接口清单深挖，不要只当目录条目。
-  Windows/自定义安装没有 /opt/SecLists 时，先用 ` + "`find / -name common.txt`" + ` 或平台自带字典定位，不要因为路径不存在就跳过目录发现。
+  Windows/自定义安装没有 /opt/SecLists 时，改用平台自带字典/少量高价值路径手测，不要因为路径不存在就跳过目录发现；**禁止 find / 或 Get-ChildItem 递归搜索宿主磁盘找字典/扫描器**（会读到其它任务资料并浪费大量步骤）。
 - **组件/已知 CVE**：先 ` + "`search_vulns`" + ` 拿到组件对应 CVE，再
   ` + "`nuclei -u <url> -severity critical,high -rate-limit 50 -H \"User-Agent: " + DefaultTargetUserAgent + "\" -jsonl -o out.jsonl ${EGRESS_PROXY:+-proxy \"$EGRESS_PROXY\"}`" + `
   （或直接用 scan_with_nuclei 组命令，它会按平台出口自动带 -proxy，不要重复加）。

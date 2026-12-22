@@ -43,5 +43,7 @@ export function useStoredSortPreference<Field extends string>(
     setLocalStorageValue(key, JSON.stringify(preference));
   }, [hydrated, key, preference]);
 
-  return [preference, setPreference] as const;
+  // 第三项暴露水合状态：列表页要等本地偏好读完再发第一次查询，否则会先用
+  // 默认排序/筛选拉一页，再被水合后的条件覆盖，后退/刷新时短暂显示错误列表。
+  return [preference, setPreference, hydrated] as const;
 }

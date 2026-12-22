@@ -159,6 +159,10 @@ type ToolSet struct {
 	// intent id (engine callback, wired by the planner): the worker injects it before
 	// its next tool call and re-plans, without being killed. nil = tool unavailable.
 	steerWork func(intentID int64, msg string) error
+	// steerTaskWorkers, if set, pushes the updated operation-constraint block to every
+	// running worker of THIS task (engine broadcast; set_constraints 变更后调用,
+	// 内部版 v0.12.63 取长)。nil = off.
+	steerTaskWorkers func(msg string)
 	// enrich, if set, receives async auto-completion triggers (DNS resolve for a
 	// domain, HTTP probe for a site). nil = no engine enrichment.
 	enrich EnrichTrigger
@@ -215,6 +219,10 @@ func (t *ToolSet) SetResumeTask(fn func()) { t.resumeTask = fn }
 // SetNotify wires the planner-wake callback (see ToolSet.notify). Set by callers
 // that hold the task handle (main-agent chat, cross-task orchestration).
 func (t *ToolSet) SetNotify(fn func()) { t.notify = fn }
+
+// SetSteerTaskWorkers wires the engine broadcast that pushes updated operation
+// constraints to every running worker of this task (nil = off; 内部版 v0.12.63 取长).
+func (t *ToolSet) SetSteerTaskWorkers(fn func(msg string)) { t.steerTaskWorkers = fn }
 
 // SetNotifyFinding wires the finding-wake callback (see ToolSet.notifyFinding).
 func (t *ToolSet) SetNotifyFinding(fn func(int64, string)) { t.notifyFinding = fn }
@@ -2986,6 +2994,14 @@ func (t *ToolSet) setConstraints() actool.CoreTool {
 			out := map[string]any{"ids": ids}
 			if len(errs) > 0 {
 				out["errors"] = errs
+			}
+			// 约束变更闭环（内部版 v0.12.63 取长）：唤醒 planner（下一轮重读）+
+			// 把最新约束块同步给运行中的 worker（下一次非写回工具调用前生效）。
+			if t.notify != nil {
+				t.notify()
+			}
+			if t.steerTaskWorkers != nil {
+				t.steerTaskWorkers(ConstraintUpdateMessage(t.ts))
 			}
 			return jsonResult(out)
 		})

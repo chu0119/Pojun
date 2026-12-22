@@ -103,6 +103,12 @@ export default function SystemSettingsPage() {
   const [autoFinishMin, setAutoFinishMin] = React.useState("5");
   const [autoFinishCoverage, setAutoFinishCoverage] = React.useState("0");
   const [autoFinishMax, setAutoFinishMax] = React.useState("80");
+  const [autopilotDefault, setAutopilotDefault] = React.useState(true);
+  const [autopilotStall, setAutopilotStall] = React.useState("8");
+  const [autopilotMaxExt, setAutopilotMaxExt] = React.useState("10");
+  const [autopilotWaves, setAutopilotWaves] = React.useState("2");
+  const [intentQueueLimit, setIntentQueueLimit] = React.useState("8");
+  const [intentRequiresGate, setIntentRequiresGate] = React.useState(false);
   const [intentBudgetEnabled, setIntentBudgetEnabled] = React.useState(true);
   const [intentBudgetTokens, setIntentBudgetTokens] = React.useState("3000000");
   const [intentBudgetMinutes, setIntentBudgetMinutes] = React.useState("0");
@@ -168,6 +174,12 @@ export default function SystemSettingsPage() {
     setAutoFinishMin(String(s.auto_finish_min_rounds ?? 5));
     setAutoFinishCoverage(String(s.auto_finish_coverage_pct ?? 0));
     setAutoFinishMax(String(s.auto_finish_max_rounds ?? 80));
+    setAutopilotDefault(s.autopilot_default !== false);
+    setAutopilotStall(String(s.autopilot_stall_minutes ?? 8));
+    setAutopilotMaxExt(String(s.autopilot_max_extensions ?? 10));
+    setAutopilotWaves(String(s.autopilot_extend_waves ?? 2));
+    setIntentQueueLimit(String(s.intent_queue_limit ?? 8));
+    setIntentRequiresGate(!!s.intent_requires_gate);
     setIntentBudgetEnabled(s.intent_budget_enabled !== false);
     setIntentBudgetTokens(String(s.intent_budget_tokens ?? 3000000));
     setIntentBudgetMinutes(String(s.intent_budget_minutes ?? 0));
@@ -216,6 +228,27 @@ export default function SystemSettingsPage() {
       toast.error(tfNow("settings.i175", "最大规划轮数必须在 0–500 之间（0 = 不限）"));
       return;
     }
+    // 自主推进 + 派发节流同卡校验（v0.4.68 下放参数的后端区间）
+    const stall = Number(autopilotStall);
+    const maxExt = Number(autopilotMaxExt);
+    const waves = Number(autopilotWaves);
+    const queueLimit = Number(intentQueueLimit);
+    if (!Number.isInteger(stall) || stall < 3 || stall > 120) {
+      toast.error("停滞判定窗口必须在 3–120 分钟之间");
+      return;
+    }
+    if (!Number.isInteger(maxExt) || maxExt < 0 || maxExt > 10) {
+      toast.error("deadline 延长上限必须在 0–10 之间");
+      return;
+    }
+    if (!Number.isInteger(waves) || waves < 0 || waves > 10) {
+      toast.error("续杯波次必须在 0–10 之间");
+      return;
+    }
+    if (!Number.isInteger(queueLimit) || queueLimit < 0 || queueLimit > 200) {
+      toast.error("意图队列上限必须在 0–200 之间（0 = 关闭节流）");
+      return;
+    }
     setSavingAutoFinish(true);
     api
       .setSettings({
@@ -224,10 +257,16 @@ export default function SystemSettingsPage() {
         auto_finish_min_rounds: min,
         auto_finish_coverage_pct: cov,
         auto_finish_max_rounds: max,
+        autopilot_default: autopilotDefault,
+        autopilot_stall_minutes: stall,
+        autopilot_max_extensions: maxExt,
+        autopilot_extend_waves: waves,
+        intent_queue_limit: queueLimit,
+        intent_requires_gate: intentRequiresGate,
       })
       .then((s) => {
         apply(s);
-        toast.success(tfNow("settings.i176", "已保存自动收尾设置（下一轮规划生效）"));
+		toast.success(tfNow("settings.autopilotSaveOk", "已保存自动收尾 / 自主推进设置（下一轮规划生效）"));
       })
       .catch((e) => toast.error(tfNow("findings.i050", "保存失败：{message}", { message: (e as Error).message })))
       .finally(() => setSavingAutoFinish(false));
@@ -732,6 +771,7 @@ export default function SystemSettingsPage() {
             <div className="order-13 lg:col-span-2 [&_[data-slot=card]]:h-full">
               <LanguageCard />
             </div>
+
           </div>
         </section>
         <section id="network" className="scroll-mt-24 space-y-4">
@@ -765,6 +805,7 @@ export default function SystemSettingsPage() {
                   disabled={!loaded || saving}
                 >
                   <SelectTrigger id="traffic-mode" className="w-44">
+
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>

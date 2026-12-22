@@ -101,7 +101,7 @@ func (c *ChatAgent) ChatInTask(ctx context.Context, agentKey string, spec TaskCh
 		ToolOutputDir:   cmdOutDir(spec.WorkDir),
 		Settlement:      wrapupSettlement(agentKey, nil),
 		NonStreaming:    c.nonStreaming(),
-		MaxTokens:       c.maxTokens(),
+		MaxTokens:       effectiveMaxTokens(agentKey, c.maxTokens()),
 	}
 	if c.guard != nil {
 		opts.Hooks = wrapToolLog(c.guard.Hooks(), KindChat, "")

@@ -23,6 +23,7 @@ import type {
   AssetInterceptRuleInput,
   Audit,
   AuthCheckResult,
+  AutopilotEvent,
   BatchCategoryItem,
   BatchControlItem,
   C2Config,
@@ -154,6 +155,7 @@ import type {
   TaskProgramProfileResponse,
   TaskQuarantineRow,
   TaskScopeRow,
+  TaskScopeViolation,
   TaskTemplate,
   TLSACMEConfig,
   TLSCertInfo,
@@ -660,6 +662,11 @@ export const api = {
   /** S1b：越界资产隔离区 */
   taskQuarantine: (id: string) => get<{ quarantine: TaskQuarantineRow[] }>(`/tasks/${id}/quarantine`),
   dismissTaskQuarantine: (id: string, qid: number) => del<{ ok: boolean }>(`/tasks/${id}/quarantine/${qid}`),
+  /** S2 闸 4：范围越界记账（最近记录 + 近 24 小时计数）。 */
+  taskScopeViolations: (id: string) =>
+    get<{ violations: TaskScopeViolation[]; count_24h: number }>(`/tasks/${id}/scope-violations`),
+  /** 自主推进事件时间线（按时间倒序，最多 200 条）。 */
+  taskAutopilotEvents: (id: string) => get<AutopilotEvent[]>(`/tasks/${id}/autopilot/events`).then(arr),
   // 某资产在本任务里关联的意图 / 事实 / 发现（覆盖图节点抽屉用）。
   taskAssetRefs: (id: string, assetId: number) => get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?asset_id=${assetId}`),
 
@@ -769,6 +776,8 @@ export const api = {
       method: "DELETE",
       body: JSON.stringify({ delete_assets: deleteAssets }),
     }),
+  // 归属重算：按各企业资产范围规则重新认领全部资产（无规则命中的置为未归属）。
+  reattributeCompanies: () => post<{ ok: boolean }>("/companies/reattribute"),
 
   // ---- exploration (per task) ----
   frontier: (task?: string) => get<TaskNode[]>(`/exploration/frontier${tq(task)}`).then(arr),

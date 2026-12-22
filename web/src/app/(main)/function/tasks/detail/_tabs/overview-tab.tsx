@@ -5,6 +5,7 @@ import * as React from "react";
 import {
   ActivityIcon,
   AlertTriangleIcon,
+  BotIcon,
   BugIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -56,9 +57,11 @@ import { api } from "@/lib/api";
 import { useT } from "@/lib/i18n/i18n-provider";
 import { tfNow } from "@/lib/i18n/now";
 import type {
+  AuditEntry,
+  AuthCheckResult,
   AssetInterceptKind,
   AssetInterceptRule,
-  AuthCheckResult,
+  AutopilotEvent,
   Finding,
   ModelTokenStat,
   ProgramProfile,
@@ -74,6 +77,7 @@ import type {
   TaskNode,
   TaskQuarantineRow,
   TaskScopeRow,
+  TaskScopeViolation,
 } from "@/lib/types";
 import { displayBuiltinZh } from "@/lib/i18n/builtin-labels";
 
@@ -1067,6 +1071,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           </CardContent>
         </Card>
       )}
+      {/* S2 闸 4：范围越界记账（被范围闸门拦下的尝试，只做展示/纠偏） */}
+      <TaskScopeViolationsCard taskId={taskId} />
+      {/* 守卫审计：PreToolUse 拦截审计 + Observer/G5 工具结果归因计数 */}
+      <TaskGuardAuditCard taskId={taskId} />
+      {/* 自主推进事件时间线（进入总览时拉取一次，不轮询） */}
+      <TaskAutopilotEventsCard taskId={taskId} />
       {/* Heartbeat */}
       <Card>
         <CardHeader>
@@ -1242,6 +1252,252 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         />
       </div>
     </div>
+  );
+}
+
+// relTimeStr 把 RFC3339/unix 渲染成相对时间（刚刚/N 分钟前/N 小时前/N 天前），
+// 解析失败回退空串（调用方自行决定占位）。
+function relTimeStr(ts: string | number): string {
+  const ms = typeof ts === "number" ? ts * 1000 : Date.parse(ts);
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  const sec = Math.max(0, (Date.now() - ms) / 1000);
+  if (sec < 60) return "刚刚";
+  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟前`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)} 小时前`;
+  return `${Math.floor(sec / 86400)} 天前`;
+}
+
+// 范围越界的闸门来源标签（与后端 db.ScopeViolation 常量对应）。
+const SCOPE_VIOLATION_KIND_LABELS: Record<string, string> = {
+  egress_gate: "出口闸门",
+  http_scope: "HTTP 范围",
+  asset_quarantine: "资产隔离",
+  intent_anchor: "意图锚点",
+};
+
+// TaskScopeViolationsCard 展示 S2 闸 4 的越界记账：近 24 小时计数 + 最近几条
+// （时间 + 摘要）。数据在任务进程内只增不减，进入总览时拉取一次即可，不轮询。
+function TaskScopeViolationsCard({ taskId }: { taskId: string }) {
+  const [rows, setRows] = React.useState<TaskScopeViolation[]>([]);
+  const [count24h, setCount24h] = React.useState(0);
+  const [loaded, setLoaded] = React.useState(false);
+
+  React.useEffect(() => {
+    let alive = true;
+    api
+      .taskScopeViolations(taskId)
+      .then((resp) => {
+        if (!alive) return;
+        setRows(resp.violations ?? []);
+        setCount24h(resp.count_24h ?? 0);
+      })
+      .catch(() => {
+        // 无 asset store 时接口 503：留空态即可
+      })
+      .finally(() => {
+        if (alive) setLoaded(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [taskId]);
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <ShieldAlertIcon className="size-4 text-warning" /> 范围越界
+          <span className="font-normal text-muted-foreground text-xs">
+            （近 24 小时 {count24h} 次 · 最近 {rows.length} 条记录）
+          </span>
+        </CardTitle>
+        <CardDescription>
+          被范围闸门拦下的尝试会记在这里供纠偏参考；拦截本身始终生效，越界请求不会真正发出。
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-1.5">
+        {rows.length === 0 ? (
+          <p className="text-muted-foreground text-sm">{loaded ? "无越界记录" : "加载中…"}</p>
+        ) : (
+          rows.slice(0, 5).map((v) => (
+            <div key={v.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+              <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-muted-foreground text-xs">
+                {SCOPE_VIOLATION_KIND_LABELS[v.kind] ?? v.kind}
+              </span>
+              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={v.detail || v.target}>
+                {v.target || v.detail}
+              </span>
+              <span className="shrink-0 text-muted-foreground text-xs">{relTimeStr(v.created_at) || "—"}</span>
+            </div>
+          ))
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// TaskGuardAuditCard 展示守卫（Guard）的 PreToolUse 审计与 Observer/G5 工具结果
+// 归因计数。审计条目在任务进程内存里（最新在末尾，上限 2000 条），进入总览时
+// 拉取一次即可，不轮询。
+function TaskGuardAuditCard({ taskId }: { taskId: string }) {
+  const [entries, setEntries] = React.useState<AuditEntry[]>([]);
+  const [attributions, setAttributions] = React.useState<Record<string, number>>({});
+  const [loaded, setLoaded] = React.useState(false);
+
+  React.useEffect(() => {
+    let alive = true;
+    api
+      .audit(taskId)
+      .then((resp) => {
+        if (!alive) return;
+        // 任务未解析时后端直接回空数组而不是对象，这里做一次归一。
+        const data = Array.isArray(resp) ? {} : resp;
+        setEntries(data.entries ?? []);
+        setAttributions(data.attributions ?? {});
+      })
+      .catch(() => {
+        // 忽略：瞬时错误保持空态，下次进入总览重试
+      })
+      .finally(() => {
+        if (alive) setLoaded(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [taskId]);
+
+  // 快照是「最新在末尾」；展示最近 8 条，最新在最上。seq 取自快照原下标，
+  // 同一秒的多条审计也能拿到稳定 key。
+  const recent = React.useMemo(
+    () =>
+      entries
+        .map((entry, seq) => ({ entry, seq }))
+        .slice(-8)
+        .reverse(),
+    [entries],
+  );
+  const blockedCount = attributions.blocked ?? 0;
+  const errorCount = attributions.error ?? 0;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <ShieldCheckIcon className="size-4 text-info" /> 守卫审计
+          <span className="font-normal text-muted-foreground text-xs">（最近 {entries.length} 条工具调用审计）</span>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-muted-foreground text-xs">工具调用归因（Observer/G5）</span>
+          <Badge variant="destructive" className="font-mono text-[11px]">
+            blocked × {blockedCount}
+          </Badge>
+          <Badge variant="outline" className="font-mono text-[11px]">
+            error × {errorCount}
+          </Badge>
+        </div>
+        {recent.length === 0 ? (
+          <p className="text-muted-foreground text-sm">{loaded ? "暂无审计记录" : "加载中…"}</p>
+        ) : (
+          <div className="flex flex-col">
+            {recent.map(({ entry, seq }) => (
+              <div
+                key={seq}
+                className="flex items-center gap-2 border-b py-1.5 font-mono text-xs last:border-b-0"
+              >
+                <span className="shrink-0 text-muted-foreground">{relTimeStr(entry.ts) || "—"}</span>
+                <Badge
+                  variant={entry.action === "block" ? "destructive" : "secondary"}
+                  className="shrink-0 px-1.5 text-[10px]"
+                >
+                  {entry.action === "block" ? "拦截" : "放行"}
+                </Badge>
+                <span className="shrink-0">{entry.tool}</span>
+                <span className="min-w-0 flex-1 truncate" title={entry.command ? `${entry.command} — ${entry.reason ?? ""}` : entry.reason}>
+                  {entry.reason || entry.command || "—"}
+                </span>
+              </div>
+            ))}
+            {entries.length > 8 && (
+              <p className="text-muted-foreground text-xs">仅显示最近 8 条（内存快照共 {entries.length} 条）。</p>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// 自主推进事件的留痕来源标签（与后端 InsertAutopilotEvent 的 kind 对应）。
+const AUTOPILOT_KIND_LABELS: Record<string, string> = {
+  stall_nudge: "停滞重规划",
+  deadline_extended: "deadline 延长",
+  extend_goals: "目标未达续杯",
+  settle_suppressed: "收尾抑制",
+};
+
+// TaskAutopilotEventsCard 展示自主推进（autopilot）的决策时间线：停滞重规划 /
+// deadline 延长等留痕。后端按时间倒序返回，这里反转成时间正序从头阅读；进入
+// 总览时拉取一次，不轮询（事件本身低频，重进总览即可看到最新）。
+function TaskAutopilotEventsCard({ taskId }: { taskId: string }) {
+  const [events, setEvents] = React.useState<AutopilotEvent[]>([]);
+  const [loaded, setLoaded] = React.useState(false);
+
+  React.useEffect(() => {
+    let alive = true;
+    api
+      .taskAutopilotEvents(taskId)
+      .then(setEvents)
+      .catch(() => {
+        // 无 PG 时接口报错：留空态即可
+      })
+      .finally(() => {
+        if (alive) setLoaded(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [taskId]);
+
+  // 倒序输入反转成时间正序展示（最早的在最上）。
+  const chronological = React.useMemo(() => [...events].reverse(), [events]);
+
+  return (
+    <Card>
+      <Collapsible>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <BotIcon className="size-4 text-primary" /> 自主推进事件
+            <span className="font-normal text-muted-foreground text-xs">
+              （共 {events.length} 条：停滞重规划 / deadline 延长等决策留痕）
+            </span>
+            <CollapsibleTrigger asChild>
+              <Button variant="ghost" size="sm" className="ml-auto h-7 gap-1 px-2">
+                <ChevronDownIcon className="size-3.5" /> 展开
+              </Button>
+            </CollapsibleTrigger>
+          </CardTitle>
+        </CardHeader>
+        <CollapsibleContent>
+          <CardContent className="flex flex-col">
+            {chronological.length === 0 ? (
+              <p className="text-muted-foreground text-sm">{loaded ? "暂无事件" : "加载中…"}</p>
+            ) : (
+              chronological.map((ev) => (
+                <div key={ev.id} className="flex items-start gap-2 border-b py-1.5 font-mono text-xs last:border-b-0">
+                  <span className="shrink-0 text-muted-foreground">{relTimeStr(ev.created_at) || "—"}</span>
+                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5">
+                    {AUTOPILOT_KIND_LABELS[ev.kind] ?? ev.kind}
+                  </span>
+                  <span className="min-w-0 flex-1 break-words">{ev.detail}</span>
+                </div>
+              ))
+            )}
+          </CardContent>
+        </CollapsibleContent>
+      </Collapsible>
+    </Card>
   );
 }
 

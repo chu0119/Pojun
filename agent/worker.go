@@ -715,12 +715,20 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	sysBody += recentLessonsBlock(ts, intent, 3)
 	// P2-1 工具路由：同维度历史工具错误率，提示 worker 别重复高错误率打法。
 	sysBody += toolRoutingBlock(ts, intent, 5)
+	// 本机 shell 纪律（内部版 v0.12.68 取长）：Windows 宿主上 Bash 由 PowerShell
+	// 执行，POSIX 语法会浪费步骤在解析错误上；并禁止递归搜宿主磁盘找工具。
+	sysBody += shellEnvironmentGuidance()
 	// 自主推进：本意图必须被证实/证伪，不得空转收场。
 	sysBody += autopilotTail(ctx, autopilotWorkerGuidance)
 	sysBody += "\n\n开始执行上面这条意图：只做它、只产生事实、assets、finding、做完即停。"
-	system, boundary := deferredSystem(sysBody, def)
 	// 任务级 deadline(经 ctx 注入)夹逼本 run 的墙钟预算 + 决定收尾词(见 taskclock.go)。
 	tc := taskClockFrom(ctx)
+	// 预算临期提示（内部版 v0.12.58 取长）：最后 1/4 墙钟让 worker 先把最小可验证
+	// 证明写回、不再开长扫描——planner 的扫尾派单需要 worker 配合才能真正落地。
+	if hint := taskDeadlineNudge(tc, "worker"); hint != "" {
+		sysBody += hint
+	}
+	system, boundary := deferredSystem(sysBody, def)
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, w.runTimeout)
 	settle := wrapupSettlement("worker", settlementDisabledTools())
 	if tc.DeadlineUnix > 0 {

@@ -529,6 +529,26 @@ export interface TaskQuarantineRow {
   created_at: string;
 }
 
+/** S2 闸 4：范围越界记录的一条（被范围闸门拦下的尝试，只用于展示/纠偏）。 */
+export interface TaskScopeViolation {
+  id: number;
+  task_id: number;
+  kind: string; // egress_gate | http_scope | asset_quarantine | intent_anchor
+  target: string;
+  owner_task_id?: number; // 命中其他任务归属时的原属任务
+  detail: string;
+  created_at: string;
+}
+
+/** 自主推进（autopilot）的一条决策留痕（停滞重规划 / deadline 延长等）。 */
+export interface AutopilotEvent {
+  id: number;
+  task_id: string;
+  kind: string; // stall_nudge | deadline_extended | extend_goals | settle_suppressed | ...
+  detail: string;
+  created_at: string;
+}
+
 // 新增企业时提交的结构化资产范围规则。
 export interface CompanyScopeRule {
   kind: CompanyScopeKind;
@@ -1356,6 +1376,12 @@ export interface Settings {
   auto_finish_min_rounds?: number; // 默认 5，范围 1–50
   auto_finish_coverage_pct?: number; // 默认 0=关闭，1–100
   auto_finish_max_rounds?: number; // 默认 80，0=不限
+  autopilot_default?: boolean; // 新任务默认开启自主推进
+  autopilot_stall_minutes?: number; // 停滞判定窗口（3–120，默认 8）
+  autopilot_max_extensions?: number; // deadline 延长上限（0–10）
+  autopilot_extend_waves?: number; // 续杯波次（0–10）
+  intent_queue_limit?: number; // 派发节流队列上限（0–200，0=关闭）
+  intent_requires_gate?: boolean; // 串行前置闸门
   // 意图级软预算（v0.4.28）：单意图累计 token 到顶注入收尾提醒（不杀进程）。
   intent_budget_enabled?: boolean; // 默认 true
   intent_budget_tokens?: number;
