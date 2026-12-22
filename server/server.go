@@ -3930,7 +3930,12 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 
 	ch, unsub := logSink.subscribe()
 	defer unsub()
+	loc := currentUILocale()
 	send := func(l LogLine) {
+		// SSE 不过 writeJSON：日志行文本按实例语言单独本地化（与 /api/logs 一致）。
+		if loc != "zh-CN" && hasHanFast([]byte(l.Text)) {
+			l.Text = i18n.LocalizeZh(loc, l.Text)
+		}
 		b, _ := json.Marshal(l)
 		fmt.Fprintf(w, "data: %s\n\n", b)
 		flusher.Flush()

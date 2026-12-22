@@ -8,6 +8,7 @@ package server
 // 未配置时默认 zh-CN（现有 UI 全中文，中文用户零回归）。
 
 import (
+	"os"
 	"strings"
 	"sync/atomic"
 
@@ -31,7 +32,11 @@ func (s *Server) setUILocale(v string) {
 
 // seedUILocaleFromConfig 启动时若 settings 表无 ui_locale 且 config.json 带
 // ui.locale，则播种一次（首装语言选择的落地路径）。之后以 settings 表为准。
+// 环境变量 POJUN_UI_LOCALE 优先于 config 文件（容器部署不改文件即可选语言）。
 func (s *Server) seedUILocaleFromConfig(cfgLocale string) {
+	if v := strings.TrimSpace(os.Getenv("POJUN_UI_LOCALE")); v != "" {
+		cfgLocale = v
+	}
 	if strings.TrimSpace(cfgLocale) == "" {
 		return
 	}
