@@ -272,8 +272,20 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   }
   // 304 必须先于 !r.ok 处理：fetch 规范里 304 的 Response.ok 为 false。否则
   // ETag 命中时会被当成失败抛出「GET /settings: 304」，缓存复用分支永远走不到。
-  if (cacheable && r.status === 304 && cached) {
-    return JSON.parse(cached.text) as T;
+  if (cacheable && r.status === 304) {
+    if (cached) return JSON.parse(cached.text) as T;
+    // 防御：没有本地缓存体却收到 304（缓存被清空/淘汰，或调用方自带条件头）——
+    // 去掉 If-None-Match 无条件重发一次，拿到完整 200 响应。
+    // 重发请求不再带条件头，因此不会无限递归；本来就没发条件头的 304 走下面的错误路径。
+    const headers = { ...(init?.headers as Record<string, string> | undefined) };
+    let hadConditional = false;
+    for (const k of Object.keys(headers)) {
+      if (k.toLowerCase() === "if-none-match") {
+        delete headers[k];
+        hadConditional = true;
+      }
+    }
+    if (hadConditional) return http<T>(path, { ...init, headers });
   }
   if (!r.ok) {
     const fallback = `${init?.method ?? "GET"} ${path}: ${r.status}`;
