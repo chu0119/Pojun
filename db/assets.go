@@ -126,7 +126,7 @@ func (s *AssetStore) withCompanyScopeMutation(fn func(*AssetStore) (int64, error
 	if err := lockCompanyScopeMutation(tx); err != nil {
 		return 0, err
 	}
-	scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
+	scoped := &AssetStore{db: s.db, company: s.company, tx: tx, scopeAutoApprove: s.scopeAutoApprove}
 	id, err := fn(scoped)
 	if err != nil {
 		return 0, err

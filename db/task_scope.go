@@ -51,10 +51,15 @@ func NormalizeScopeAutoApprove(v string) string {
 
 // scopeAutoApproveMode 读取装配时注入的策略；未注入（测试/库层直用）按 off。
 func (s *AssetStore) scopeAutoApproveMode() string {
-	if s.scopeAutoApprove == nil {
+	fn := s.scopeAutoApprove
+	if fn == nil && s.db != nil {
+		// 实例构造早于 DB 注入 provider 时（Manager.assets），动态回落到 DB 级。
+		fn = s.db.scopeAutoApprove
+	}
+	if fn == nil {
 		return ScopeAutoApproveOff
 	}
-	return NormalizeScopeAutoApprove(s.scopeAutoApprove())
+	return NormalizeScopeAutoApprove(fn())
 }
 
 // autoApproveDecision 按当前策略判断一条 agent 申请是否应自动批准，并返回

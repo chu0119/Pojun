@@ -2,6 +2,10 @@
 
 ## [0.4.146] - 2026-12-29
 
+### 修复：scope_auto_approve 策略对 Manager 早期构造的 AssetStore 不生效（#178）
+
+- `AssetStore` 在 DB 注入策略 provider 之前构造时，`add_task_scope` 恒按 off 落 pending；现回落读取 DB 级 provider，事务内副本也继承 provider。
+
 ### 新增：收尾闸门——非超时收尾先写回再硬砍（内部版 v0.12.71 取长）
 
 - 轮数上限 / 预算用尽 / 人工结束时，在跑 worker 不再空烧到 5 分钟 drain 硬取消：收尾
