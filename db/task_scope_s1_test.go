@@ -137,3 +137,19 @@ func TestScopeAllowsHostLegacyCompat(t *testing.T) {
 		t.Fatalf("approved must authorize: allowed=%v err=%v", allowed, err)
 	}
 }
+
+// AssetStore 在 DB 注入策略 provider 之前构造（server 的 Manager 即如此），
+// 之后仍须读到该策略；否则 agent 申请恒落 pending。不依赖真实库。
+func TestAssetStoreSeesProviderInjectedAfterConstruction(t *testing.T) {
+	d := &DB{}
+	early := d.Assets()
+	d.SetScopeAutoApprove(func() string { return ScopeAutoApproveAll })
+
+	if got := early.scopeAutoApproveMode(); got != ScopeAutoApproveAll {
+		t.Fatalf("mode=%q, want %q", got, ScopeAutoApproveAll)
+	}
+	ok, _ := early.autoApproveDecision(1, TaskScope{Kind: "root_domain", Domain: "late-provider.example"}, "agent")
+	if !ok {
+		t.Fatal("policy all must auto-approve an agent request")
+	}
+}
